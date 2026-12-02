@@ -255,9 +255,132 @@ def routes(catalog):
         _eagle_cache['stats']=eagle_stats
         return eagle_ok,eagle_folders,eagle_info,eagle_libs,eagle_stats
 
+    _monitor_cache = {'time': 0.0, 'data': {}}
+
+    def append_activity_log(kind: str, title: str, detail: str = ''):
+        try:
+            log_file = ROOT / 'v2' / 'data' / 'activity_log.jsonl'
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                'ts': time.strftime('%H:%M:%S %d/%m'),
+                'kind': kind,
+                'title': title,
+                'detail': detail,
+            }
+            with open(log_file, 'a', encoding='utf-8') as lf:
+                lf.write(json.dumps(entry, ensure_ascii=False) + '\n')
+        except Exception:
+            pass
+
+    def get_live_monitor(eagle_info: dict):
+        now = time.time()
+        if now - _monitor_cache['time'] < 8.0 and _monitor_cache['data']:
+            return _monitor_cache['data']
+        import subprocess as _sp
+        mp4_cnt = 0
+        stage1_cnt = 0
+        vision_cnt = 0
+        lib_path = eagle_info.get('path') if isinstance(eagle_info, dict) else ''
+        if lib_path and Path(lib_path).is_dir():
+            img_dir = Path(lib_path) / 'images'
+            if img_dir.is_dir():
+                for mf in img_dir.glob('*.info/metadata.json'):
+                    try:
+                        m = json.loads(mf.read_text(encoding='utf-8'))
+                        if m.get('ext') == 'mp4':
+                            tags = m.get('tags') or []
+                            if 'Video_Gốc_HQ' in tags or 'MP4_Proxy_720p' in tags:
+                                mp4_cnt += 1
+                                if 'Mac_AI_Đã_Quét' in tags:
+                                    stage1_cnt += 1
+                                if 'AI_Vision_Đã_Xem' in tags:
+                                    vision_cnt += 1
+                    except Exception:
+                        pass
+        sb_dir = ROOT / 'v2' / 'data' / 'storyboards'
+        sb_cnt = len(list(sb_dir.glob('*.jpg'))) if sb_dir.is_dir() else 0
+
+        bg_sync = _sp.run(['pgrep', '-f', 'sync_videos_to_eagle.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
+        bg_ai = _sp.run(['pgrep', '-f', 'auto_analyze_eagle_videos.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
+
+        logs = []
+        log_file = ROOT / 'v2' / 'data' / 'activity_log.jsonl'
+        if log_file.is_file():
+            try:
+                lines = log_file.read_text(encoding='utf-8').splitlines()[-30:]
+                for ln in reversed(lines):
+                    if ln.strip():
+                        logs.append(json.loads(ln))
+            except Exception:
+                pass
+
+        def last_line(p):
+            try:
+                fp = Path(p)
+                if fp.is_file():
+                    lines = [x.strip() for x in fp.read_text(encoding='utf-8', errors='ignore').splitlines() if x.strip()]
+                    return lines[-1][:180] if lines else ''
+            except Exception:
+                pass
+            return ''
+
+        # Read per-profile checkpoint & auto-detect interrupted state if process stopped midway
+        cp_dir = ROOT / 'v2' / 'data' / 'checkpoints'
+        checkpoints = {}
+        if cp_dir.is_dir():
+            for cpf in cp_dir.glob('*.json'):
+                try:
+                    cp = json.loads(cpf.read_text(encoding='utf-8'))
+                    vs = cp.get('video_sync')
+                    if isinstance(vs, dict):
+                        if vs.get('status') in ('running', 'paused_between_batches') and not bg_sync:
+                            vs['status'] = 'interrupted'
+                            vs['note'] = f"⏸️ Bị dừng giữa chừng (đã xong {vs.get('completed_total', vs.get('completed_in_batch', 0))}/{vs.get('total_recent_2y', '?')} clip {vs.get('quality','1080p')}) — bấm Chạy Tiếp!"
+                    checkpoints[cpf.stem] = cp
+                except Exception:
+                    pass
+
+        data = {
+            'mp4_in_eagle': mp4_cnt,
+            'stage1_done': stage1_cnt,
+            'vision_done': vision_cnt,
+            'storyboards_count': sb_cnt,
+            'bg_sync_running': bg_sync,
+            'bg_analyzer_running': bg_ai,
+            'tail_sync': last_line('/tmp/sync_videos_720p.log'),
+            'tail_stage1': last_line('/tmp/auto_analyze_stage1.log'),
+            'recent_logs': logs,
+            'checkpoints': checkpoints,
+        }
+        _monitor_cache['time'] = now
+        _monitor_cache['data'] = data
+        return data
+
+    def probe_profile_live(prof_path):
+        import socket as _socket
+        p = Path(prof_path)
+        vault_saved = (p / 'session_vault.json').is_file()
+        port_file = p / 'DevToolsActivePort'
+        bridge_live = False
+        if port_file.is_file():
+            try:
+                first_line = port_file.read_text(encoding='utf-8').splitlines()[0].strip()
+                if first_line.isdigit():
+                    with _socket.create_connection(('127.0.0.1', int(first_line)), timeout=0.15):
+                        bridge_live = True
+            except Exception:
+                bridge_live = False
+        if bridge_live:
+            return {'state': 'connected', 'vault_saved': vault_saved}
+        # SingletonLock exists (even as symlink on macOS) while Chrome is running in clean-login mode
+        lock_file = p / 'SingletonLock'
+        if lock_file.exists() or lock_file.is_symlink():
+            return {'state': 'clean_login', 'vault_saved': vault_saved}
+        return {'state': 'offline', 'vault_saved': vault_saved}
+
     def snapshot():
         with catalog.store.connect() as db:
-            profiles=[dict(r) for r in db.execute('SELECT id,name FROM profiles ORDER BY rowid')]
+            profiles=[dict(r) for r in db.execute('SELECT id,name,path FROM profiles ORDER BY rowid')]
             chosen=db.execute("SELECT value FROM preferences WHERE key='selected_profile'").fetchone()
             selected_profile=chosen['value'] if chosen else '2e3744dd5f5e4b9ea37a4e5b6f49b98c'
             rows=db.execute('SELECT id,title,album_url,item_count,cover_url,updated FROM photos_albums WHERE profile_id=? ORDER BY item_count DESC', (selected_profile,)).fetchall()
@@ -283,12 +406,21 @@ def routes(catalog):
             'tools': [{'name': n, 'description': d} for n, d in DESCRIPTIONS.items()]
         }
 
-        return {'token':TOKEN,'profiles':profiles,'selected_profile':selected_profile,
+        photo_status_map = {}
+        for p in profiles:
+            st = dict(catalog.get_photo_profile_status(p['id']) or {})
+            st['live_bridge'] = probe_profile_live(p['path'])
+            photo_status_map[p['id']] = st
+
+        public_profiles = [{'id': p['id'], 'name': p['name']} for p in profiles]
+
+        return {'token':TOKEN,'profiles':public_profiles,'selected_profile':selected_profile,
                 'preview':catalog.get_source_preview(),'monitor':catalog.get_monitor(),
                 'albums':albums,'albums_count':albums_count,'total_items_in_albums':total_items_in_albums,'eagle_folders':eagle_folders,
                 'eagle_info':eagle_info,'eagle_libraries':eagle_libs,'eagle_stats':eagle_stats,
-                'photo_status':{p['id']:catalog.get_photo_profile_status(p['id']) for p in profiles},
+                'photo_status':photo_status_map,
                 'photo_inventory':{p['id']:catalog.list_photo_items(p['id'],limit=5) for p in profiles},
+                'live_monitor': get_live_monitor(eagle_info),
                 'chat_messages':catalog.list_chat_messages(limit=50),'sources':catalog.list_sources(),'jobs':catalog.list_jobs(),
                 'operations':tasks,'eagle_connected':eagle_ok,
                 'mcp': mcp_payload,
@@ -404,6 +536,71 @@ def routes(catalog):
                 result=await asyncio.to_thread(catalog.delete_photo_profile, pid)
             elif command=='photos-scan':
                 result=catalog.start_photo_scan(data['profile_id'],data.get('max_steps',300))
+                append_activity_log('photos_scan', 'Bắt đầu quét kho Google Photos', f"Profile {data['profile_id'][:8]} · tối đa {data.get('max_steps',300)} bước")
+            elif command=='photos-quick-check':
+                pid = data['profile_id']
+                with catalog.store.connect() as db:
+                    before_cnt = db.execute('SELECT COUNT(*) FROM photos_items WHERE profile_id=?', (pid,)).fetchone()[0]
+                result = catalog.start_photo_scan(pid, 15)
+                append_activity_log('quick_check', 'Quét nhanh ảnh/clip mới (15 màn hình đầu)', f"Hiện có {before_cnt:,} mục trong kho · đang kiểm tra mục mới nhất")
+                _monitor_cache['time'] = 0.0
+            elif command=='resume-pipeline':
+                pid = (data.get('profile_id') or '').strip()
+                with catalog.store.connect() as db:
+                    row = db.execute('SELECT path FROM profiles WHERE id=?', (pid,)).fetchone()
+                if not row:
+                    raise ValueError('Kho không tồn tại')
+                prof_path = str(Path(row['path']).resolve())
+                lib_path = (data.get('library_path') or _eagle_cache.get('info', {}).get('path') or '')
+
+                def do_resume():
+                    import os as _os, shutil as _shutil, subprocess as _sp
+                    from gphotos_extractor import GPhotosExtractor
+                    lb = probe_profile_live(prof_path)
+                    if lb.get('state') != 'connected':
+                        if not lb.get('vault_saved'):
+                            raise ValueError('Kho chưa khóa phiên cứng (session_vault.json). Hãy đăng nhập & khóa phiên 1 lần trước!')
+                        GPhotosExtractor(prof_path).launch_persistent_chrome('https://photos.google.com', clean_login=False, headless=True)
+                        time.sleep(3.5)
+                        node = _shutil.which('node') or str(Path.home() / '.local' / 'bin' / 'node')
+                        vault_script = str(ROOT / 'session_vault.js')
+                        if _os.path.isfile(node) and _os.path.isfile(vault_script):
+                            _sp.run([node, vault_script, prof_path, 'restore'], capture_output=True, text=True, timeout=20)
+                            time.sleep(2.5)
+                    env = dict(_os.environ)
+                    env['PATH'] = f"{Path.home() / '.local' / 'bin'}:{env.get('PATH', '')}"
+                    py = str(Path.home() / '.local' / 'bin' / 'python3')
+                    if _sp.run(['pgrep', '-f', 'sync_videos_to_eagle.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode != 0:
+                        cmd = [py, str(ROOT / 'sync_videos_to_eagle.py'), '--profile-id', pid, '--limit', '0', '--max-age-days', '730', '--quality', '1080p', '--upgrade-existing', '--concurrency', '5']
+                        if lib_path:
+                            cmd.extend(['--eagle-lib', lib_path])
+                        log_f = open('/tmp/sync_videos_720p.log', 'a', encoding='utf-8')
+                        _sp.Popen(cmd, cwd=str(ROOT), env=env, stdout=log_f, stderr=log_f)
+                    if _sp.run(['pgrep', '-f', 'auto_analyze_eagle_videos.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode != 0:
+                        log_a = open('/tmp/auto_analyze_stage1.log', 'a', encoding='utf-8')
+                        _sp.Popen([py, str(ROOT / 'auto_analyze_eagle_videos.py'), '--limit', '0'], cwd=str(ROOT), env=env, stdout=log_a, stderr=log_a)
+                    append_activity_log('resume', f'Chạy tiếp từ điểm dừng ({pid[:8]})', 'Tự nạp kho ngầm + kéo tiếp 1080p & Mac AI Tầng 1')
+                    _monitor_cache['time'] = 0.0
+                    return {'status': 'started', 'message': '▶️ Đã nối tiếp kéo 1080p & phân tích từ đúng điểm dừng!'}
+
+                result = await asyncio.to_thread(do_resume)
+            elif command=='photos-cleanup-plan':
+                result = await asyncio.to_thread(
+                    catalog.plan_photos_cleanup,
+                    data.get('profile_id', ''),
+                    int(data.get('older_than_days', 730)),
+                    data.get('media_kind', 'all')
+                )
+            elif command=='photos-cleanup-run':
+                result = await asyncio.to_thread(
+                    catalog.execute_photos_cleanup,
+                    data.get('profile_id', ''),
+                    int(data.get('older_than_days', 730)),
+                    data.get('media_kind', 'all'),
+                    int(data.get('max_delete', 50)),
+                    bool(data.get('confirm', False))
+                )
+                _monitor_cache['time'] = 0.0
             elif command=='photos-stop':
                 result=catalog.stop_photo_scan(data['profile_id'])
             elif command=='photos-refresh':
@@ -489,11 +686,88 @@ def routes(catalog):
                     pass
                 _eagle_cache['time']=0
             elif command=='open-chrome':
+                pid = data.get('profile_id', 'default')
                 with catalog.store.connect() as db:
-                    row=db.execute('SELECT path FROM profiles WHERE id=?',(data.get('profile_id','default'),)).fetchone()
+                    row=db.execute('SELECT path FROM profiles WHERE id=?',(pid,)).fetchone()
                 if not row:
                     raise ValueError('Kho không tồn tại')
-                result=await asyncio.to_thread(catalog.open_photo_profile,data.get('profile_id','default'),data.get('url') or 'https://photos.google.com')
+                prof_path = str(Path(row['path']).resolve())
+                target_url = data.get('url') or 'https://photos.google.com'
+                mode = (data.get('mode') or '').strip().lower()
+                vault_file = Path(prof_path) / 'session_vault.json'
+                if not mode:
+                    mode = 'connect' if vault_file.is_file() else 'clean'
+
+                def handle_open_chrome():
+                    import os as _os, shutil as _shutil, subprocess as _sp, sys as _sys
+                    from gphotos_extractor import GPhotosExtractor
+                    # Gracefully close any existing Chrome instance locked on this profile
+                    if _sys.platform == 'darwin' or _os.name != 'nt':
+                        _sp.run(['pkill', '-TERM', '-f', prof_path], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                        time.sleep(1.8)
+                    if mode == 'stop':
+                        # Mark checkpoint as interrupted if a video sync was in progress so Agent/User can resume cleanly
+                        cp_file = ROOT / 'v2' / 'data' / 'checkpoints' / f'{pid}.json'
+                        if cp_file.is_file():
+                            try:
+                                cp = json.loads(cp_file.read_text(encoding='utf-8'))
+                                if isinstance(cp.get('video_sync'), dict) and cp['video_sync'].get('status') != 'done':
+                                    cp['video_sync']['status'] = 'interrupted'
+                                    cp['video_sync']['note'] = '⏸️ Kho bị tắt giữa chừng — đã lưu điểm dừng để chạy tiếp!'
+                                    cp['video_sync']['updated_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
+                                    cp_file.write_text(json.dumps(cp, ensure_ascii=False, indent=2), encoding='utf-8')
+                            except Exception:
+                                pass
+                        append_activity_log('profile_stop', f'Đã tắt kho Photos ({pid[:8]})', 'Đã lưu checkpoint điểm dừng & giải phóng RAM')
+                        _monitor_cache['time'] = 0.0
+                        return {
+                            'status': 'success',
+                            'mode': 'stop',
+                            'message': 'Đã tắt kho Photos, lưu điểm dừng (checkpoint) và giải phóng RAM!'
+                        }
+                    ext = GPhotosExtractor(prof_path)
+                    if mode == 'clean':
+                        ext.launch_persistent_chrome(target_url, clean_login=True, headless=False)
+                        append_activity_log('profile_login', f'Mở Chrome sạch đăng nhập ({pid[:8]})', 'Chờ người dùng đăng nhập & bấm Khóa Phiên')
+                        return {
+                            'status': 'success',
+                            'mode': 'clean',
+                            'message': 'Đã mở Chrome sạch (không bị Google chặn). Đăng nhập xong hãy bấm "🔒 Khóa Phiên & Kết Nối"!'
+                        }
+                    # mode == 'connect' (visible) or 'headless' (invisible background mount)
+                    is_headless = (mode == 'headless')
+                    if is_headless and not vault_file.is_file():
+                        raise ValueError('Kho này chưa khóa phiên cứng (session_vault.json). Hãy bấm "🔑 Mở Đăng Nhập" rồi "🔒 Khóa Phiên" 1 lần đầu!')
+                    ext.launch_persistent_chrome(target_url, clean_login=False, headless=is_headless)
+                    time.sleep(3.5)
+                    node = _shutil.which('node') or str(Path.home() / '.local' / 'bin' / 'node')
+                    vault_script = str(ROOT / 'session_vault.js')
+                    vault_msg = ''
+                    if _os.path.isfile(node) and _os.path.isfile(vault_script):
+                        exp = _sp.run([node, vault_script, prof_path, 'export'], capture_output=True, text=True, timeout=20)
+                        if exp.returncode == 0:
+                            vault_msg = 'Đã nạp kho ngầm & xác thực phiên cứng!' if is_headless else 'Đã khóa phiên cứng vào session_vault.json!'
+                        elif vault_file.is_file():
+                            rst = _sp.run([node, vault_script, prof_path, 'restore'], capture_output=True, text=True, timeout=20)
+                            if rst.returncode == 0:
+                                time.sleep(3.0)
+                                vault_msg = 'Đã nạp kho ngầm & tự khôi phục đăng nhập từ session_vault.json!'
+                    snap = catalog.refresh_photo_profile(pid)
+                    append_activity_log(
+                        'profile_mount' if is_headless else 'profile_lock',
+                        f"{'Nạp kho ngầm (Headless)' if is_headless else 'Khóa phiên & Kết nối'} ({snap.get('account_key') or pid[:8]})",
+                        vault_msg or 'Sẵn sàng quét & đồng bộ'
+                    )
+                    _monitor_cache['time'] = 0.0
+                    return {
+                        'status': 'success',
+                        'mode': mode,
+                        'vault': vault_msg,
+                        'snapshot': snap,
+                        'message': vault_msg or ('Đã nạp kho chạy ngầm (không hiện cửa sổ)!' if is_headless else 'Đã mở Chrome ở chế độ kết nối!')
+                    }
+
+                result = await asyncio.to_thread(handle_open_chrome)
             elif command=='create-job':
                 if data.get('upload'):
                     upload=data.pop('upload')

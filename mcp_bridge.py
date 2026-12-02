@@ -52,19 +52,23 @@ DESCRIPTIONS = {
     'list_available_skills': 'META: List all registered AI agent skills.',
     'get_skill_guide': 'META: Read full markdown guide of a skill (e.g. universal-media-classifier).',
     'register_skill': 'META: Dynamically register or update a skill SKILL.md.',
+    'plan_photos_cleanup': 'AI-FIRST CLEANUP (DRY-RUN): Count and preview old Google Photos media (>N days) eligible for Move-to-Trash without deleting anything.',
+    'execute_photos_cleanup': 'AI-FIRST CLEANUP: Move old Google Photos media (>N days) to Trash (60-day recoverable) in safe checkpointed batches. Requires confirm=True.',
+    'get_pipeline_checkpoint': 'AI-FIRST MONITOR: Get real-time bridge status, session_vault lock, video_sync checkpoint, and Eagle counts for Antigravity & Content Hub.',
+    'mount_photo_profile': 'AI-FIRST CONTROL: Mount a Google Photos profile invisibly in background (headless), connect, or stop it to free RAM.',
 }
 
 
 def schema(name):
     properties, required = {}, []
     for p in inspect.signature(getattr(catalog,name)).parameters.values():
-        if p.name in ('budget','limit','offset','size','extra_budget','max_steps','max_items','threshold','max_gap_minutes','batch_size','concurrency','max_dim','frames','min_star','interval_seconds','start_second','max_frames'):
+        if p.name in ('budget','limit','offset','size','extra_budget','max_steps','max_items','threshold','max_gap_minutes','batch_size','concurrency','max_dim','frames','min_star','interval_seconds','start_second','max_frames','older_than_days','max_delete'):
             value={'type':'integer'}
         elif p.name in ('asset_ids','crop'):
             value={'type':'array','items':{'type':'string' if p.name=='asset_ids' else 'number'}}
         elif p.name=='decisions':
             value={'type':'array','items':{'type':'object'}}
-        elif p.name in ('refresh','only_cached','only_unreviewed'):
+        elif p.name in ('refresh','only_cached','only_unreviewed','confirm'):
             value={'type':'boolean'}
         else:
             value={'type':'string'}

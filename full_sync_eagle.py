@@ -80,7 +80,10 @@ def ensure_tree_with_archive(eagle_lib: Path) -> None:
             "iconColor": "default"
         })
 
-    master_data["folders"] = tree
+    existing_folders = master_data.get("folders", []) if isinstance(master_data.get("folders"), list) else []
+    new_root_ids = {f["id"] for f in tree}
+    kept_folders = [f for f in existing_folders if f.get("id") not in new_root_ids]
+    master_data["folders"] = kept_folders + tree
     master_data["modificationTime"] = int(time.time() * 1000)
     master_meta_file.write_text(json.dumps(master_data, ensure_ascii=False, indent=2), encoding="utf-8")
 

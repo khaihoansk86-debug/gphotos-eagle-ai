@@ -20,7 +20,14 @@ async def app(scope,receive,send):
         headers=dict(scope['headers'])
         host=headers.get(b'host',b'').decode().lower()
         origin=headers.get(b'origin',b'').decode().lower()
-        allowed=('127.0.0.1:8898','localhost:8898','127.0.0.1:8899','localhost:8899')
+        allowed = (
+            '127.0.0.1:8898', 'localhost:8898',
+            '127.0.0.1:8899', 'localhost:8899',
+            'eagle.local:8898', 'eagle.local:8899',
+            'photos.local:8898', 'photos.local:8899',
+            'toolphotos:8898', 'toolphotos:8899', 'toolphotos',
+            'toolphotos.local:8898', 'toolphotos.local:8899', 'toolphotos.local',
+        )
         if host not in allowed or (origin and origin!='http://'+host):
             await PlainTextResponse('Forbidden host/origin',status_code=403)(scope,receive,send)
             return

@@ -52,7 +52,7 @@ async function main() {
   try {
     const target = await call('Target.createTarget', {
       url: targetUrl,
-      background: true
+      background: false
     });
     targetId = target.targetId;
     const { sessionId } = await call('Target.attachToTarget', {
@@ -62,13 +62,25 @@ async function main() {
 
     await pause(3500);
 
+    const scrollRealContainer = `
+      (function() {
+        const main = document.querySelector('[role="main"], main') || document.body;
+        const candidates = [main, ...main.querySelectorAll('*')].filter(
+          e => e.clientHeight > 100 && e.scrollHeight > e.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)
+        );
+        const scroller = candidates.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement;
+        scroller.scrollBy(0, 2500);
+        window.scrollBy(0, 2500);
+      })()
+    `;
+
     if (action === 'list') {
       // Scroll to load all albums
       let prevCount = 0;
       let stableLoops = 0;
-      for (let i = 0; i < 15; i++) {
-        await call('Runtime.evaluate', { expression: `window.scrollBy(0, 4000)` }, sessionId);
-        await pause(1000);
+      for (let i = 0; i < 80; i++) {
+        await call('Runtime.evaluate', { expression: scrollRealContainer }, sessionId);
+        await pause(700);
 
         const cur = await call(
           'Runtime.evaluate',
@@ -78,7 +90,7 @@ async function main() {
         const count = cur.result?.value || 0;
         if (count === prevCount && count > 0) {
           stableLoops++;
-          if (stableLoops >= 2) break;
+          if (stableLoops >= 3) break;
         } else {
           stableLoops = 0;
           prevCount = count;
@@ -92,22 +104,23 @@ async function main() {
           (function() {
             const list = [];
             document.querySelectorAll('a[href*="/album/"]').forEach(a => {
-              const fullText = (a.innerText || '').trim();
+              const card = a.closest('[role="listitem"], [data-id]') || a.parentElement || a;
+              const fullText = ((a.innerText || '').trim() || (card.innerText || '').trim());
               const lines = fullText.split('\\n').map(s => s.trim()).filter(Boolean);
-              const title = a.getAttribute('aria-label') || lines[0] || 'Chưa đặt tên';
+              const title = (a.getAttribute('aria-label') || lines[0] || 'Chưa đặt tên').trim();
               
               // Extract item count (e.g. "15 mục" or "3 items")
               let count = null;
               for (const l of lines) {
-                const m = l.match(/(\\d+)\\s*(mục|mục ảnh|items?)/i);
+                const m = l.match(/(\\d[\\d.,]*)\\s*(mục|mục ảnh|items?|ảnh|video)/i);
                 if (m) {
-                  count = parseInt(m[1], 10);
+                  count = parseInt(m[1].replace(/[.,]/g, ''), 10);
                   break;
                 }
               }
 
               // Extract cover image
-              const img = a.querySelector('img,[data-latest-bg],[style*="background-image"]');
+              const img = a.querySelector('img,[data-latest-bg],[style*="background-image"]') || card.querySelector('img,[data-latest-bg],[style*="background-image"]');
               const bg = img?.getAttribute('data-latest-bg') || img?.style?.backgroundImage || img?.src || '';
               const cover_url = bg.match(/url\\(["']?(.*?)["']?\\)/)?.[1] || bg;
 

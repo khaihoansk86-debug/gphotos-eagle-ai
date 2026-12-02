@@ -187,11 +187,18 @@ function renderProfiles(query = '') {
     const avatarUrl = st.avatar_url || '';
     const grad = getGradient(activeObj.name);
 
+    const lb = st.live_bridge || {};
+    const liveBadge =
+      lb.state === 'connected'
+        ? (lb.vault_saved ? '🟢 Đã kết nối · 🔒 Khóa phiên cứng' : '🟢 Đã kết nối · ⚠️ Chưa khóa phiên')
+        : lb.state === 'clean_login'
+        ? '🟡 Đang mở Chrome đăng nhập · Xong bấm "🔒 Khóa Phiên & Kết Nối"'
+        : (lb.vault_saved ? '🔴 Chrome đang tắt · 🔒 Có khóa phiên (Bấm Khóa & Kết Nối để mở)' : '🔴 Chưa kết nối Chrome');
+
     if ($('activeProfileTitle')) $('activeProfileTitle').textContent = activeObj.name;
     if ($('activeAccountMeta')) {
-      $('activeAccountMeta').textContent = (email || displayName)
-        ? `${displayName ? displayName + ' · ' : ''}${email}`
-        : 'Chưa đăng nhập Chrome · Bấm "Mở Đăng Nhập" để kết nối';
+      const acctStr = (email || displayName) ? `${displayName ? displayName + ' · ' : ''}${email}` : 'Chưa liên kết Gmail';
+      $('activeAccountMeta').textContent = `${liveBadge} — ${acctStr}`;
     }
     if ($('activeProfileAvatarWrap')) {
       $('activeProfileAvatarWrap').style.background = grad;
@@ -230,7 +237,10 @@ function renderProfiles(query = '') {
     const { email, displayName } = parseAccountMeta(st);
     const avatarUrl = st.avatar_url || '';
     const grad = getGradient(p.name);
-    const subText = email || displayName || 'Chưa liên kết Gmail';
+    const lbTile = st.live_bridge || {};
+    const dot = lbTile.state === 'connected' ? '🟢 ' : lbTile.state === 'clean_login' ? '🟡 ' : '🔴 ';
+    const lockTag = lbTile.vault_saved ? ' 🔒' : '';
+    const subText = dot + (email || displayName || 'Chưa liên kết Gmail') + lockTag;
 
     return `
       <div class="profile-tile ${isAct ? 'active' : ''}" onclick="selectProfile('${escapeJs(p.id)}')" title="Bấm để chọn profile ${escapeHtml(p.name)}">
@@ -247,7 +257,8 @@ function renderProfiles(query = '') {
           </div>
         </div>
         <div class="profile-tile-actions" onclick="event.stopPropagation();">
-          <button class="ios-btn btn-glass-blue btn-icon-only" onclick="openChromeProfile('${escapeJs(p.id)}')" title="Mở Chrome đăng nhập Google Photos">🌐</button>
+          <button class="ios-btn btn-glass-blue btn-icon-only" onclick="mountProfileHeadless('${escapeJs(p.id)}')" title="Nạp kho này chạy ngầm (không hiện cửa sổ Chrome)">⚡</button>
+          <button class="ios-btn btn-glass btn-icon-only" onclick="stopProfileChrome('${escapeJs(p.id)}')" title="Tắt kho này để giải phóng RAM">⏹️</button>
           <button class="ios-btn btn-danger-soft btn-icon-only" ${!canDelete ? 'disabled' : ''} onclick="deleteProfile('${escapeJs(p.id)}', '${escapeJs(p.name)}')" title="Xóa profile này">🗑️</button>
         </div>
       </div>
@@ -324,6 +335,51 @@ function renderPhotoStatsAndProgress(state, activeId) {
   cachedAlbums = state.albums || [];
   if ($('albumsModal')?.style.display === 'flex') {
     renderAlbumsList();
+  }
+
+  // Render Live Monitor & Activity Log
+  const mon = state.live_monitor || {};
+  if ($('monMp4Count')) $('monMp4Count').textContent = (mon.mp4_in_eagle || 0).toLocaleString('vi-VN');
+  if ($('monStage1Count')) $('monStage1Count').textContent = (mon.stage1_done || 0).toLocaleString('vi-VN');
+  if ($('monVisionCount')) $('monVisionCount').textContent = (mon.vision_done || 0).toLocaleString('vi-VN');
+  if ($('monSbCount')) $('monSbCount').textContent = (mon.storyboards_count || 0).toLocaleString('vi-VN');
+  if ($('bgPipelineBadge')) {
+    const running = mon.bg_sync_running || mon.bg_analyzer_running;
+    $('bgPipelineBadge').className = 'ios-status-pill ' + (running ? 'online' : 'offline');
+    $('bgPipelineBadge').textContent = running
+      ? `🟢 Đang chạy nền (${mon.bg_sync_running ? 'Kéo MP4' : ''}${mon.bg_sync_running && mon.bg_analyzer_running ? ' + ' : ''}${mon.bg_analyzer_running ? 'Mac AI' : ''})`
+      : '⚪ Nền đang nghỉ';
+  }
+  if ($('liveMonitorSummary')) {
+    const parts = [];
+    if (mon.bg_sync_running) parts.push('Đang kéo Video 1080p từ Google Photos');
+    if (mon.bg_analyzer_running) parts.push('Đang chạy Mac AI Tầng 1 (0-token)');
+    $('liveMonitorSummary').textContent = parts.length ? parts.join(' · ') : 'Tự động ghi checkpoint điểm dừng & nhật ký mọi clip/ảnh mới';
+  }
+  if ($('checkpointBanner') && $('checkpointText')) {
+    const cp = mon.checkpoints?.[activeId]?.video_sync;
+    if (cp && cp.status === 'interrupted') {
+      $('checkpointBanner').style.display = 'flex';
+      $('checkpointText').textContent = cp.note || `⏸️ Bị dừng giữa chừng (đã xong ${cp.completed_total || cp.completed_in_batch || 0}/${cp.total_recent_2y || '?'} clip ${cp.quality || '1080p'})`;
+    } else {
+      $('checkpointBanner').style.display = 'none';
+    }
+  }
+  if ($('liveLogFeed')) {
+    const logs = mon.recent_logs || [];
+    const liveLines = [];
+    if (mon.bg_sync_running && mon.tail_sync) {
+      liveLines.push(`<div style="color:#38bdf8;">⚡ [KÉO MP4 LIVE] ${escapeHtml(mon.tail_sync)}</div>`);
+    }
+    if (mon.bg_analyzer_running && mon.tail_stage1) {
+      liveLines.push(`<div style="color:#a78bfa;">🤖 [MAC AI LIVE] ${escapeHtml(mon.tail_stage1)}</div>`);
+    }
+    for (const lg of logs) {
+      liveLines.push(`<div><span style="color:#94a3b8;">[${escapeHtml(lg.ts || '')}]</span> <b>${escapeHtml(lg.title || '')}</b>${lg.detail ? ` <span style="color:#cbd5e1;">— ${escapeHtml(lg.detail)}</span>` : ''}</div>`);
+    }
+    $('liveLogFeed').innerHTML = liveLines.length
+      ? liveLines.join('')
+      : '<div style="color:var(--text-secondary);">Chưa có sự kiện mới trong nhật ký.</div>';
   }
 
   // Sync live backend background task if no local foreground task is active
@@ -543,23 +599,122 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (e.key === 'Enter') doCreateProfile();
   });
 
-  // Open Chrome login for active profile
-  $('btnOpenPhotosChrome')?.addEventListener('click', () => {
-    if (currentProfile) openChromeProfile(currentProfile);
+  // Open clean Chrome login for active profile (zero debug flags so Google never blocks!)
+  $('btnOpenPhotosChrome')?.addEventListener('click', async () => {
+    if (!currentProfile) return;
+    startLiveTask('Đang mở Chrome sạch để đăng nhập Google Photos...', 30, 85);
+    try {
+      const res = await api('open-chrome', { profile_id: currentProfile, mode: 'clean' });
+      finishLiveTask(res.message || 'Đã mở Chrome sạch! Đăng nhập xong bấm "🔒 Khóa Phiên & Kết Nối".');
+      showToast('🔑 Đã mở Chrome sạch! Đăng nhập xong bấm "🔒 Khóa Phiên & Kết Nối".');
+    } catch (err) {
+      finishLiveTask(`Lỗi mở Chrome: ${err.message}`, true);
+      showToast(err.message, true);
+    }
+  });
+
+  window.mountProfileHeadless = async (pid) => {
+    if (!pid) return;
+    startLiveTask('Đang nạp kho Google Photos chạy ngầm (không hiện cửa sổ Chrome)...', 25, 88);
+    try {
+      const res = await api('open-chrome', { profile_id: pid, mode: 'headless' });
+      await refresh();
+      const acct = res?.snapshot?.account_key || '';
+      const msg = `⚡ Đã nạp kho ngầm${acct ? ` (${acct})` : ''}! Sẵn sàng quét & kéo file.`;
+      finishLiveTask(msg);
+      showToast(msg);
+    } catch (err) {
+      finishLiveTask(`Lỗi nạp kho ngầm: ${err.message}`, true);
+      showToast(err.message, true);
+    }
+  };
+
+  window.stopProfileChrome = async (pid) => {
+    if (!pid) return;
+    startLiveTask('Đang tắt kho Google Photos & giải phóng RAM...', 35, 90);
+    try {
+      await api('open-chrome', { profile_id: pid, mode: 'stop' });
+      await refresh();
+      finishLiveTask('⏹️ Đã tắt kho Photos & giải phóng RAM!');
+      showToast('⏹️ Đã tắt kho Photos này!');
+    } catch (err) {
+      finishLiveTask(`Lỗi tắt kho: ${err.message}`, true);
+      showToast(err.message, true);
+    }
+  };
+
+  $('btnMountHeadless')?.addEventListener('click', () => {
+    if (currentProfile) window.mountProfileHeadless(currentProfile);
+  });
+
+  $('btnStopProfileChrome')?.addEventListener('click', () => {
+    if (currentProfile) window.stopProfileChrome(currentProfile);
+  });
+
+  $('btnResumeCheckpoint')?.addEventListener('click', async () => {
+    if (!currentProfile) return;
+    startLiveTask('Đang tự nạp kho ngầm & chạy tiếp từ điểm dừng (checkpoint)...', 25, 88);
+    try {
+      const res = await api('resume-pipeline', { profile_id: currentProfile });
+      await refresh();
+      finishLiveTask(res.message || '▶️ Đã chạy tiếp từ đúng điểm dừng!');
+      showToast(res.message || '▶️ Đã chạy tiếp từ đúng điểm dừng!');
+    } catch (err) {
+      finishLiveTask(`Lỗi chạy tiếp: ${err.message}`, true);
+      showToast(err.message, true);
+    }
+  });
+
+  // Quick check new photos/videos (top 15 screens ~15s)
+  $('btnQuickCheckNew')?.addEventListener('click', async () => {
+    if (!currentProfile) return;
+    startLiveTask('Đang quét nhanh 15 màn hình đầu Google Photos để tìm ảnh/clip mới...', 25, 85);
+    try {
+      await api('photos-quick-check', { profile_id: currentProfile });
+      await refresh();
+      finishLiveTask('Đã kích hoạt quét nhanh ảnh/clip mới! Theo dõi trực tiếp ở Nhật Ký Log.');
+      showToast('⚡ Đang quét nhanh ảnh/clip mới trên Google Photos!');
+    } catch (err) {
+      finishLiveTask(`Lỗi kiểm tra mới: ${err.message}`, true);
+      showToast(err.message, true);
+    }
+  });
+
+  // Lock portable session_vault.json & connect Chrome bridge
+  $('btnLockAndConnectChrome')?.addEventListener('click', async () => {
+    if (!currentProfile) return;
+    startLiveTask('Đang khóa cứng phiên (session_vault.json) & kết nối Google Photos...', 25, 88);
+    try {
+      const res = await api('open-chrome', { profile_id: currentProfile, mode: 'connect' });
+      await refresh();
+      const acct = res?.snapshot?.account_key || '';
+      const msg = res.vault
+        ? `✅ ${res.vault}${acct ? ` (${acct})` : ''}`
+        : `✅ Đã kết nối Chrome${acct ? ` (${acct})` : ''}!`;
+      finishLiveTask(msg);
+      showToast(msg);
+    } catch (err) {
+      finishLiveTask(`Lỗi kết nối phiên: ${err.message}`, true);
+      showToast(err.message, true);
+    }
   });
 
   // Scan Photos & Albums
   $('btnScanPhotosProfile')?.addEventListener('click', async () => {
     if (!currentProfile) return;
-    startLiveTask('Bước 1/2: Đang đọc thông tin tài khoản & ảnh đại diện Google Photos...', 20, 50);
+    startLiveTask('Bước 1/3: Đang đọc thông tin tài khoản Google Photos...', 15, 35);
     try {
       await api('photos-refresh', { profile_id: currentProfile }).catch(() => {});
-      setLiveActivity('running', 'Bước 2/2: Đang quét toàn bộ danh sách Album Google Photos...', 58);
+      setLiveActivity('running', 'Bước 2/3: Đang quét toàn bộ danh sách Album Google Photos...', 45);
       const res = await api('photos-scan-albums', { profile_id: currentProfile });
       const cnt = res?.albums?.total_albums ?? '';
+      setLiveActivity('running', 'Bước 3/3: Đang khởi chạy quét toàn bộ ảnh & video trong kho Photos...', 65);
+      await api('photos-scan', { profile_id: currentProfile, max_steps: 2000 }).catch(e => {
+        if (!String(e.message || '').includes('đang quét')) throw e;
+      });
       await refresh();
-      finishLiveTask(`Đã cập nhật xong kho Photos${cnt !== '' ? ` (${cnt} album)` : ''}!`);
-      showToast(`✅ Đã cập nhật kho Photos${cnt !== '' ? ` (${cnt} album)` : ''}!`);
+      finishLiveTask(`Đã quét ${cnt !== '' ? `${cnt} album & ` : ''}đang tự động cuộn quét toàn bộ kho Photos!`);
+      showToast(`✅ Đã quét ${cnt !== '' ? `${cnt} album & ` : ''}bắt đầu cuộn quét toàn bộ kho Photos!`);
     } catch (err) {
       finishLiveTask(`Lỗi quét Photos: ${err.message}`, true);
       showToast(err.message, true);

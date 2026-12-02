@@ -769,3 +769,227 @@ class Catalog:
             min_star=min_star,
             limit=limit,
         )
+
+    def _resolve_profile_id(self, profile_id: str = '') -> str:
+        pid = (profile_id or '').strip()
+        if pid:
+            return pid
+        with self.store.connect() as db:
+            row = db.execute("SELECT value FROM preferences WHERE key='selected_profile'").fetchone()
+            if row and row['value']:
+                return row['value']
+            first = db.execute("SELECT id FROM profiles ORDER BY rowid LIMIT 1").fetchone()
+            return first['id'] if first else 'default'
+
+    def _parse_item_date(self, label: str):
+        import re
+        from datetime import datetime
+        m = re.search(r'(\d{1,2})\s+thg\s+(\d{1,2}),\s*(\d{4})', label or '', re.I)
+        if m:
+            try:
+                return datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+            except ValueError:
+                pass
+        m2 = re.search(r'\b(20\d{2})\b', label or '')
+        if m2:
+            return datetime(int(m2.group(1)), 1, 1)
+        return None
+
+    def plan_photos_cleanup(self, profile_id: str = '', older_than_days: int = 730, media_kind: str = 'all') -> dict:
+        """AI-FIRST DRY-RUN: Scan SQLite catalog to preview old Google Photos media eligible for Move-to-Trash (60-day recoverable)."""
+        from collections import Counter
+        from datetime import datetime, timedelta
+        pid = self._resolve_profile_id(profile_id)
+        cutoff = datetime.now() - timedelta(days=max(1, int(older_than_days)))
+        kind_filter = (media_kind or 'all').strip().lower()
+        by_year = Counter()
+        candidates = []
+        with self.store.connect() as db:
+            rows = db.execute('SELECT id, body FROM photos_items WHERE profile_id=? ORDER BY rowid DESC', (pid,)).fetchall()
+        for r in rows:
+            b = json.loads(r['body'])
+            k = b.get('kind', 'photo')
+            if kind_filter in ('photo', 'video') and k != kind_filter:
+                continue
+            dt = self._parse_item_date(b.get('label', ''))
+            if dt and dt < cutoff:
+                by_year[f"{dt.year}_{k}"] += 1
+                candidates.append({
+                    'id': r['id'],
+                    'kind': k,
+                    'date': dt.strftime('%Y-%m-%d'),
+                    'label': b.get('label', ''),
+                    'photo_url': b.get('photo_url', ''),
+                })
+        plan_file = self.store.root / f'cleanup_plan_{pid}.json'
+        plan_file.write_text(json.dumps({
+            'profile_id': pid,
+            'cutoff_date': cutoff.strftime('%Y-%m-%d'),
+            'older_than_days': int(older_than_days),
+            'media_kind': kind_filter,
+            'total_candidates': len(candidates),
+            'by_year': dict(sorted(by_year.items())),
+            'items': candidates,
+        }, ensure_ascii=False, indent=2), encoding='utf-8')
+        return {
+            'status': 'plan_ready',
+            'profile_id': pid,
+            'cutoff_date': cutoff.strftime('%Y-%m-%d'),
+            'media_kind': kind_filter,
+            'total_candidates': len(candidates),
+            'by_year': dict(sorted(by_year.items())),
+            'sample_items': candidates[:10],
+            'plan_file': str(plan_file),
+            'safety_note': 'DRY-RUN ONLY (0 items deleted). Execute with confirm=True to move items to Google Photos Trash (60-day recoverable).'
+        }
+
+    def execute_photos_cleanup(self, profile_id: str = '', older_than_days: int = 730, media_kind: str = 'all', max_delete: int = 50, confirm: bool = False) -> dict:
+        """AI-FIRST CLEANUP: Safely move old Google Photos media to Trash (60-day recoverable) in bounded, checkpointed batches."""
+        import shutil as _shutil, subprocess as _sp
+        pid = self._resolve_profile_id(profile_id)
+        if not confirm:
+            plan = self.plan_photos_cleanup(pid, older_than_days=older_than_days, media_kind=media_kind)
+            plan['status'] = 'confirmation_required'
+            plan['message'] = 'Pass confirm=True to move these old items to Google Photos Trash (recoverable for 60 days).'
+            return plan
+
+        plan = self.plan_photos_cleanup(pid, older_than_days=older_than_days, media_kind=media_kind)
+        plan_file = Path(plan['plan_file'])
+        full_plan = json.loads(plan_file.read_text(encoding='utf-8'))
+        batch = (full_plan.get('items') or [])[:max(1, min(500, int(max_delete)))]
+        if not batch:
+            return {'status': 'nothing_to_clean', 'profile_id': pid, 'trashed': 0, 'remaining': 0}
+
+        with self.store.connect() as db:
+            prof = db.execute('SELECT path FROM profiles WHERE id=?', (pid,)).fetchone()
+        if not prof:
+            raise ValueError(f'Profile not found: {pid}')
+        prof_path = str(Path(prof['path']).resolve())
+
+        node = _shutil.which('node') or str(Path.home() / '.local' / 'bin' / 'node')
+        script = str(Path(__file__).with_name('photos_cleanup.js'))
+        proc = _sp.Popen(
+            [node, script, prof_path],
+            stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.PIPE,
+            text=True, encoding='utf-8',
+        )
+        proc.stdin.write(json.dumps({'items': batch, 'delay_ms': 800}))
+        proc.stdin.close()
+
+        trashed_ids = []
+        failed_items = []
+        log_file = self.store.root / f'cleanup_log_{pid}.jsonl'
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+                if ev.get('event') == 'progress':
+                    with open(log_file, 'a', encoding='utf-8') as lf:
+                        lf.write(json.dumps({**ev, 'ts': time.strftime('%Y-%m-%d %H:%M:%S')}, ensure_ascii=False) + '\n')
+                    if ev.get('ok'):
+                        trashed_ids.append(ev['id'])
+                    else:
+                        failed_items.append({'id': ev.get('id'), 'reason': ev.get('reason')})
+            except Exception:
+                pass
+        err_text = proc.stderr.read().strip()
+        proc.wait()
+
+        if trashed_ids:
+            with self.store.connect(True) as db:
+                db.executemany('DELETE FROM photos_items WHERE id=?', [(tid,) for tid in trashed_ids])
+
+        # Record in activity_log.jsonl
+        try:
+            act_file = self.store.root / 'activity_log.jsonl'
+            with open(act_file, 'a', encoding='utf-8') as af:
+                af.write(json.dumps({
+                    'ts': time.strftime('%H:%M:%S %d/%m'),
+                    'kind': 'photos_cleanup',
+                    'title': f'Đã chuyển {len(trashed_ids)} media cũ (>{older_than_days} ngày) vào Thùng rác Photos',
+                    'detail': f'Còn lại {max(0, full_plan["total_candidates"] - len(trashed_ids))} mục cũ · Thùng rác giữ 60 ngày',
+                }, ensure_ascii=False) + '\n')
+        except Exception:
+            pass
+
+        return {
+            'status': 'completed' if not err_text else 'partial_error',
+            'profile_id': pid,
+            'requested_batch': len(batch),
+            'trashed': len(trashed_ids),
+            'failed': len(failed_items),
+            'remaining_old_items': max(0, full_plan['total_candidates'] - len(trashed_ids)),
+            'error': err_text[:300],
+            'failed_samples': failed_items[:5],
+            'safety_note': 'All moved items remain recoverable in https://photos.google.com/trash for 60 days.'
+        }
+
+    def get_pipeline_checkpoint(self, profile_id: str = '') -> dict:
+        """AI-FIRST STATUS: Read exact checkpoint, live bridge, session vault, and Eagle sync counts for Antigravity & Content Hub."""
+        import socket as _socket, subprocess as _sp
+        pid = self._resolve_profile_id(profile_id)
+        with self.store.connect() as db:
+            prof = db.execute('SELECT id, name, path FROM profiles WHERE id=?', (pid,)).fetchone()
+            item_cnt = db.execute('SELECT COUNT(*) FROM photos_items WHERE profile_id=?', (pid,)).fetchone()[0]
+            album_cnt = db.execute('SELECT COUNT(*) FROM photos_albums WHERE profile_id=?', (pid,)).fetchone()[0]
+        if not prof:
+            raise ValueError(f'Profile not found: {pid}')
+        p = Path(prof['path'])
+        vault_saved = (p / 'session_vault.json').is_file()
+        bridge_live = False
+        pf = p / 'DevToolsActivePort'
+        if pf.is_file():
+            try:
+                port = int(pf.read_text(encoding='utf-8').splitlines()[0].strip())
+                with _socket.create_connection(('127.0.0.1', port), timeout=0.15):
+                    bridge_live = True
+            except Exception:
+                pass
+        cp_file = self.store.root / 'checkpoints' / f'{pid}.json'
+        cp = json.loads(cp_file.read_text(encoding='utf-8')) if cp_file.is_file() else {}
+        bg_sync = _sp.run(['pgrep', '-f', 'sync_videos_to_eagle.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
+        bg_ai = _sp.run(['pgrep', '-f', 'auto_analyze_eagle_videos.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
+        return {
+            'profile_id': pid,
+            'profile_name': prof['name'],
+            'bridge_live': bridge_live,
+            'vault_saved': vault_saved,
+            'catalog_items': item_cnt,
+            'catalog_albums': album_cnt,
+            'bg_sync_running': bg_sync,
+            'bg_analyzer_running': bg_ai,
+            'checkpoint': cp,
+        }
+
+    def mount_photo_profile(self, profile_id: str = '', mode: str = 'headless') -> dict:
+        """AI-FIRST CONTROL: Mount a Photos profile silently in background ('headless'), lock/connect ('connect'), or stop to free RAM ('stop')."""
+        import os as _os, shutil as _shutil, subprocess as _sp, sys as _sys
+        from gphotos_extractor import GPhotosExtractor
+        pid = self._resolve_profile_id(profile_id)
+        with self.store.connect() as db:
+            prof = db.execute('SELECT path FROM profiles WHERE id=?', (pid,)).fetchone()
+        if not prof:
+            raise ValueError(f'Profile not found: {pid}')
+        prof_path = str(Path(prof['path']).resolve())
+        vault_file = Path(prof_path) / 'session_vault.json'
+        if _sys.platform == 'darwin' or _os.name != 'nt':
+            _sp.run(['pkill', '-TERM', '-f', prof_path], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+            time.sleep(1.5)
+        if mode == 'stop':
+            return {'status': 'stopped', 'profile_id': pid}
+        is_headless = (mode == 'headless')
+        if is_headless and not vault_file.is_file():
+            raise ValueError('session_vault.json missing — login once via clean mode first.')
+        GPhotosExtractor(prof_path).launch_persistent_chrome('https://photos.google.com', clean_login=(mode == 'clean'), headless=is_headless)
+        if mode != 'clean':
+            time.sleep(3.5)
+            node = _shutil.which('node') or str(Path.home() / '.local' / 'bin' / 'node')
+            vs = str(Path(__file__).with_name('session_vault.js'))
+            if _os.path.isfile(node) and _os.path.isfile(vs):
+                r = _sp.run([node, vs, prof_path, 'export'], capture_output=True, text=True, timeout=20)
+                if r.returncode != 0 and vault_file.is_file():
+                    _sp.run([node, vs, prof_path, 'restore'], capture_output=True, text=True, timeout=20)
+                    time.sleep(2.5)
+        return self.get_pipeline_checkpoint(pid)

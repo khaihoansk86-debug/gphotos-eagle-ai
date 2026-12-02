@@ -1,5 +1,6 @@
 #!/bin/bash
 # 1-Click: Tu dong ket noi Antigravity (Anti) vao MCP Gateway (8898) tren macOS
+export PATH="$HOME/.local/bin:$PATH"
 set -e
 cd "$(dirname "$0")"
 

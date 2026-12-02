@@ -78,11 +78,20 @@
           </div>
 
           <div class="card-actions">
-            <button id="btnOpenPhotosChrome" class="ios-btn btn-glass-blue" title="Mở trình duyệt Chrome để đăng nhập Google Photos">
-              🌐 Mở Đăng Nhập
+            <button id="btnMountHeadless" class="ios-btn btn-ios-primary" title="Nạp kho chạy ngầm (không hiện cửa sổ Chrome) bằng khóa phiên cứng">
+              ⚡ Nạp Kho Ngầm
+            </button>
+            <button id="btnStopProfileChrome" class="ios-btn btn-danger-soft" title="Tắt kho Photos này để giải phóng RAM khi không dùng">
+              ⏹️ Tắt Kho
+            </button>
+            <button id="btnOpenPhotosChrome" class="ios-btn btn-glass-blue" title="Mở Chrome sạch để đăng nhập tài khoản Google Photos mới (chỉ cần 1 lần đầu)">
+              🔑 Mở Đăng Nhập
+            </button>
+            <button id="btnLockAndConnectChrome" class="ios-btn btn-glass" title="Khóa cứng phiên đăng nhập (session_vault.json) & bật kết nối">
+              🔒 Khóa Phiên
             </button>
             <button id="btnScanPhotosProfile" class="ios-btn btn-glass" title="Quét lại số lượng ảnh, video và album của profile đang chọn">
-              🔄 Quét Photos & Album
+              🔄 Quét Photos
             </button>
           </div>
         </div>
@@ -106,6 +115,54 @@
           <div id="profileListContainer" class="profile-grid">
             <!-- Populated dynamically by app.js -->
           </div>
+        </div>
+      </section>
+
+      <!-- SECTION 1.5: LIVE MONITOR & ACTIVITY LOG -->
+      <section class="ios-card">
+        <div class="card-header">
+          <div class="title-block">
+            <div class="icon-badge" style="background:linear-gradient(135deg,#0ea5e9,#6366f1);color:#fff;">📡</div>
+            <div>
+              <div class="card-kicker">THEO DÕI TRỰC TIẾP · NHẬT KÝ LOG</div>
+              <h2 class="card-title">Live Monitor & Clip/Ảnh Mới</h2>
+              <p class="card-subtitle" id="liveMonitorSummary">Đang tải trạng thái tiến trình nền...</p>
+            </div>
+          </div>
+          <div class="card-actions">
+            <span id="bgPipelineBadge" class="ios-status-pill">⏳ Kiểm tra nền</span>
+            <button id="btnQuickCheckNew" class="ios-btn btn-glass-blue" title="Quét nhanh 15 giây đầu trang Google Photos để phát hiện ảnh/clip mới">
+              ⚡ Kiểm Tra Ảnh/Clip Mới
+            </button>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0;">
+          <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:10px 12px;">
+            <div style="font-size:11px;color:var(--text-secondary);">Video HQ trong Eagle</div>
+            <div id="monMp4Count" style="font-size:20px;font-weight:700;margin-top:2px;">0</div>
+          </div>
+          <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:10px 12px;">
+            <div style="font-size:11px;color:var(--text-secondary);">Mac AI Tầng 1 (0-Token)</div>
+            <div id="monStage1Count" style="font-size:20px;font-weight:700;margin-top:2px;">0</div>
+          </div>
+          <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:10px 12px;">
+            <div style="font-size:11px;color:var(--text-secondary);">AI Vision Đã Xem</div>
+            <div id="monVisionCount" style="font-size:20px;font-weight:700;margin-top:2px;">0</div>
+          </div>
+          <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:10px 12px;">
+            <div style="font-size:11px;color:var(--text-secondary);">Lưới Nhảy Giây Sẵn Sàng</div>
+            <div id="monSbCount" style="font-size:20px;font-weight:700;margin-top:2px;">0</div>
+          </div>
+        </div>
+
+        <div id="checkpointBanner" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:12px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.35);align-items:center;justify-content:space-between;gap:10px;">
+          <div id="checkpointText" style="font-size:12.5px;color:#fde68a;">Đang kiểm tra checkpoint...</div>
+          <button id="btnResumeCheckpoint" class="ios-btn btn-ios-primary" style="white-space:nowrap;">▶️ Chạy Tiếp Từ Điểm Dừng</button>
+        </div>
+
+        <div id="liveLogFeed" style="max-height:175px;overflow-y:auto;background:rgba(0,0,0,0.22);border:1px solid rgba(255,255,255,0.07);border-radius:12px;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.55;">
+          <div style="color:var(--text-secondary);">Đang tải nhật ký hoạt động...</div>
         </div>
       </section>
 

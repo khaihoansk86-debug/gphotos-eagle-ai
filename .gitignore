@@ -7,6 +7,11 @@ __pycache__/
 # Sensitive Browser Profile & Sessions (Google Login Cookies)
 browser_profile/
 *.session
+session_vault.json
+**/session_vault.json
+cleanup_plan_*.json
+cleanup_log_*.jsonl
+activity_log.jsonl
 
 # Local SQLite databases & indexed caches
 *.sqlite

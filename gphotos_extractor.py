@@ -16,12 +16,20 @@ class GPhotosExtractor:
         self.profile_dir = profile_dir or os.path.join(current_dir, "browser_profile")
         os.makedirs(self.profile_dir, exist_ok=True)
 
-    def launch_persistent_chrome(self, target_url="https://photos.google.com"):
+    def launch_persistent_chrome(self, target_url="https://photos.google.com", clean_login: bool = False, headless: bool = False):
         from urllib.parse import urlparse
         if urlparse(target_url).scheme != "https" or urlparse(target_url).hostname != "photos.google.com":
             raise ValueError("Chỉ cho phép URL https://photos.google.com")
         system = platform.system()
-        args = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--user-data-dir=" + os.path.abspath(self.profile_dir), "--new-window", target_url]
+        args = []
+        if headless:
+            args.extend(["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--window-size=1280,900"])
+        if not clean_login:
+            args.extend(["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"])
+        args.extend(["--user-data-dir=" + os.path.abspath(self.profile_dir)])
+        if not headless:
+            args.append("--new-window")
+        args.append(target_url)
         if system == "Windows":
             candidates = [os.path.expandvars(p) for p in (
                 r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
@@ -33,7 +41,11 @@ class GPhotosExtractor:
                 raise RuntimeError("Không tìm thấy Chrome/Edge")
             subprocess.Popen([browser, *args])
         elif system == "Darwin":
-            subprocess.Popen(["open", "-na", "Google Chrome", "--args", *args])
+            if headless:
+                chrome_bin = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+                subprocess.Popen([chrome_bin, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            else:
+                subprocess.Popen(["open", "-na", "Google Chrome", "--args", *args])
         else:
             subprocess.Popen(["google-chrome", *args])
         return True
