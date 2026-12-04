@@ -20,11 +20,12 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
 
 async function main() {
   const profileDir = process.argv[2];
-  const maxYear = Number(process.argv[3]) || 2024;
-  const maxRounds = Math.max(1, Number(process.argv[4]) || 400);
+  const minYear = Number(process.argv[3]) || 2022;
+  const maxYear = Number(process.argv[4]) || 2024;
+  const maxRounds = Math.max(1, Number(process.argv[5]) || 400);
 
-  if (!Number.isInteger(maxYear) || maxYear < 2010 || maxYear > 2024) {
-    throw new Error(`unsafe_max_year: Chi cho phep maxYear 2010..2024 (nhan duoc: ${maxYear})`);
+  if (!Number.isInteger(minYear) || !Number.isInteger(maxYear) || minYear < 2010 || maxYear > 2024 || minYear > maxYear) {
+    throw new Error(`unsafe_year_range: Khoang nam khong hop le (${minYear}..${maxYear})`);
   }
 
   const portFile = path.join(profileDir, 'DevToolsActivePort');
@@ -87,9 +88,9 @@ async function main() {
 
     let emptyScrolls = 0;
     for (let round = 1; round <= maxRounds; round++) {
-      // Select eligible checkboxes (BOTH day-headers AND individual photo/video checkboxes <= maxYear)
+      // Select eligible checkboxes STRICTLY inside [minYear..maxYear]
       const selRes = await call('Runtime.evaluate', {
-        expression: `((maxYear) => {
+        expression: `((minYear, maxYear) => {
           const href = location.href;
           if (!/^https:\\/\\/photos\\.google\\.com\\/(?:u\\/\\d+\\/)?(?:photos\\/?)?$/.test(href)) {
             return { badUrl: href };
@@ -106,7 +107,7 @@ async function main() {
             if (!m) continue;
             const yr = parseInt(m[1], 10);
             seenYears.add(yr);
-            if (yr < 2010 || yr > maxYear) continue;
+            if (yr < minYear || yr > maxYear) continue;
             const lower = lbl.toLowerCase();
             if (lower.includes('chọn tất cả') || lower.includes('select all')) {
               dayEligible.push({ cb, lbl });
@@ -115,7 +116,7 @@ async function main() {
             }
           }
 
-          // Prefer day-headers first (faster), else pick up to 40 individual items <= maxYear
+          // Prefer day-headers first (faster), else pick up to 40 individual items in [minYear..maxYear]
           const chosen = dayEligible.length > 0 ? dayEligible.slice(0, 6) : itemEligible.slice(0, 40);
           const pickedLabels = [];
           for (const x of chosen) {
@@ -127,7 +128,7 @@ async function main() {
             pickedLabels: pickedLabels.slice(0, 6),
             seenYears: [...seenYears].sort()
           };
-        })(${maxYear})`,
+        })(${minYear}, ${maxYear})`,
         returnByValue: true
       }, sessionId);
       const sel = selRes?.result?.value || {};
@@ -168,7 +169,7 @@ async function main() {
 
       // DOUBLE-GUARD PRE-TRASH ASSERTION: Inspect EVERY SINGLE checked checkbox!
       const guardRes = await call('Runtime.evaluate', {
-        expression: `((maxYear) => {
+        expression: `((minYear, maxYear) => {
           const main = document.querySelector('[role="main"], main') || document.body;
           const checked = [...main.querySelectorAll('[role="checkbox"][aria-checked="true"]')];
           const violations = [];
@@ -177,13 +178,13 @@ async function main() {
             const m = lbl.match(/\\b(20\\d{2})\\b/);
             if (!m) { violations.push(lbl || '(no_label)'); continue; }
             const yr = parseInt(m[1], 10);
-            if (yr > maxYear) violations.push(lbl);
+            if (yr < minYear || yr > maxYear) violations.push(lbl);
           }
           const bodyHead = (document.body.innerText || '').slice(0, 350);
           const mSel = bodyHead.match(/(?:đã chọn\\s*(\\d+)|(\\d+)\\s*selected)/i);
           const selectedCount = mSel ? parseInt(mSel[1] || mSel[2], 10) : checked.length;
           return { checkedDomCount: checked.length, selectedCount, violations: violations.slice(0, 10) };
-        })(${maxYear})`,
+        })(${minYear}, ${maxYear})`,
         returnByValue: true
       }, sessionId);
       const guard = guardRes?.result?.value || {};
