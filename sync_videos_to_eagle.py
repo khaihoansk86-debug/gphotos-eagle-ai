@@ -146,7 +146,7 @@ def main():
     to_fetch = [
         v for v in videos
         if not already_hq_in_eagle(v["id"])
-        and (args.upgrade_existing or not (Path(v["out_path"]).exists() and Path(v["out_path"]).stat().st_size > 4096))
+        and not (Path(v["out_path"]).exists() and Path(v["out_path"]).stat().st_size > 4096)
     ]
     total_recent_all = sum(
         1 for r in rows

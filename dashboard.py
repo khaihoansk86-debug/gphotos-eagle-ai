@@ -303,6 +303,7 @@ def routes(catalog):
         bg_sync = _sp.run(['pgrep', '-f', 'sync_videos_to_eagle.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
         bg_ai = _sp.run(['pgrep', '-f', 'auto_analyze_eagle_videos.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
         bg_cleanup = _sp.run(['pgrep', '-f', 'photos_safe_timeline_cleanup.js'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
+        bg_restore = _sp.run(['pgrep', '-f', 'photos_restore_trash.js'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
 
         logs = []
         log_file = ROOT / 'v2' / 'data' / 'activity_log.jsonl'
@@ -344,6 +345,24 @@ def routes(catalog):
         # Build clean, human-readable active_tasks list with REAL percentage (separate from raw logs!)
         import re as _re
         active_tasks = []
+        if bg_restore:
+            r_tail = last_line('/tmp/restore_2023_2024.log')
+            r_detail = 'Đang khôi phục ảnh & video từ Thùng rác Google Photos...'
+            r_pct = 35
+            try:
+                rj = json.loads(r_tail)
+                if rj.get('total_restored'):
+                    r_detail = f"Đã khôi phục {rj['total_restored']:,} mục từ Thùng rác (Lượt {rj.get('round', '?')})"
+                    r_pct = min(98, max(10, int(round((rj['total_restored'] / 8500.0) * 100))))
+            except Exception:
+                pass
+            active_tasks.append({
+                'id': 'restore',
+                'icon': '♻️',
+                'title': 'Đang khôi phục ảnh & video từ Thùng rác Google Photos',
+                'detail': r_detail,
+                'percent': r_pct,
+            })
         if bg_cleanup:
             c_tail = last_line('/tmp/safe_timeline_cleanup.log')
             c_detail = 'Đang cuộn tìm mốc năm ≤ 2024 trên dòng thời gian chính...'
@@ -635,14 +654,14 @@ def routes(catalog):
                     env['PATH'] = f"{Path.home() / '.local' / 'bin'}:{env.get('PATH', '')}"
                     py = str(Path.home() / '.local' / 'bin' / 'python3')
                     if _sp.run(['pgrep', '-f', 'sync_videos_to_eagle.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode != 0:
-                        cmd = [py, str(ROOT / 'sync_videos_to_eagle.py'), '--profile-id', pid, '--limit', '0', '--max-age-days', '730', '--quality', '1080p', '--upgrade-existing', '--concurrency', '5']
+                        cmd = [py, str(ROOT / 'sync_videos_to_eagle.py'), '--profile-id', pid, '--limit', '0', '--max-age-days', '730', '--quality', '1080p', '--upgrade-existing', '--concurrency', '8']
                         if lib_path:
                             cmd.extend(['--eagle-lib', lib_path])
                         log_f = open('/tmp/sync_videos_720p.log', 'a', encoding='utf-8')
-                        _sp.Popen(cmd, cwd=str(ROOT), env=env, stdout=log_f, stderr=log_f)
+                        _sp.Popen(cmd, cwd=str(ROOT), env=env, stdout=log_f, stderr=log_f, start_new_session=True)
                     if _sp.run(['pgrep', '-f', 'auto_analyze_eagle_videos.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode != 0:
                         log_a = open('/tmp/auto_analyze_stage1.log', 'a', encoding='utf-8')
-                        _sp.Popen([py, str(ROOT / 'auto_analyze_eagle_videos.py'), '--limit', '0'], cwd=str(ROOT), env=env, stdout=log_a, stderr=log_a)
+                        _sp.Popen([py, str(ROOT / 'auto_analyze_eagle_videos.py'), '--limit', '0'], cwd=str(ROOT), env=env, stdout=log_a, stderr=log_a, start_new_session=True)
                     append_activity_log('resume', f'Chạy tiếp từ điểm dừng ({pid[:8]})', 'Tự nạp kho ngầm + kéo tiếp 1080p & Mac AI Tầng 1')
                     _monitor_cache['time'] = 0.0
                     return {'status': 'started', 'message': '▶️ Đã nối tiếp kéo 1080p & phân tích từ đúng điểm dừng!'}
@@ -669,6 +688,9 @@ def routes(catalog):
                 import subprocess as _sp
                 target_task = (data.get('task') or 'all').strip().lower()
                 stopped = []
+                if target_task in ('restore', 'all'):
+                    if _sp.run(['pkill', '-f', 'photos_restore_trash.js'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0:
+                        stopped.append('Khôi phục Thùng rác')
                 if target_task in ('cleanup', 'all'):
                     if _sp.run(['pkill', '-f', 'photos_safe_timeline_cleanup.js'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0:
                         stopped.append('Dọn kho ≤2024')
