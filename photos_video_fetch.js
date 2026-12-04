@@ -44,8 +44,8 @@ async function main() {
   const reqRaw = fs.readFileSync(0, 'utf8');
   const payload = JSON.parse(reqRaw);
   const items = payload.items || [];
-  const quality = payload.quality || 'original';
-  const concurrency = Math.max(1, Math.min(6, Number(payload.concurrency) || 3));
+  const quality = payload.quality || '1080p';
+  const concurrency = Math.max(1, Math.min(12, Number(payload.concurrency) || 8));
   const maxBytes = (Number(payload.max_mb) || 800) * 1024 * 1024;
 
   const portFile = path.join(profileDir, 'DevToolsActivePort');
@@ -117,7 +117,7 @@ async function main() {
     let validVideo = false;
     try {
       while (true) {
-        const part = await call('IO.read', { handle: resource.stream, size: 262144 }, sessionId, 30000);
+        const part = await call('IO.read', { handle: resource.stream, size: 4194304 }, sessionId, 45000);
         const bytes = Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8');
         if (!firstChecked && bytes.length > 0) {
           firstChecked = true;

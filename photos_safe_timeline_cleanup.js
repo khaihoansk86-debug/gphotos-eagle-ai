@@ -129,9 +129,9 @@ async function main() {
         process.stdout.write(JSON.stringify({ event: 'timeline_bottom_reached', message: `Khong con anh/video nao <= ${maxYear}` }) + '\n');
         break;
       }
-      // Big jump while still in 2026, finer jump when in 2025 so we catch Dec 2024 right at the boundary
+      // Big jump while still in 2026, fine jump in 2025 so zero late-2024 days are skipped
       const has2025 = (st.visibleYears || []).includes(2025);
-      const jumpPx = has2025 ? 2500 : 30000;
+      const jumpPx = has2025 ? 1200 : 25000;
       await call('Runtime.evaluate', {
         expression: `(() => {
           const main = document.querySelector('[role="main"], main') || document.body;
@@ -285,8 +285,9 @@ async function main() {
         }) + '\n');
         await pause(3000);
       } else {
+        await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', windowsVirtualKeyCode: 27 }, sessionId).catch(() => {});
         process.stdout.write(JSON.stringify({ event: 'confirm_missing', round }) + '\n');
-        await pause(1500);
+        await pause(1200);
       }
     }
   } finally {
