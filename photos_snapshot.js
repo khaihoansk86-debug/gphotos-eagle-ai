@@ -23,7 +23,7 @@ function readPage(scroll=false){
  const scroller=candidates.sort((a,b)=>b.clientHeight-a.clientHeight)[0]||document.scrollingElement;
  const position={top:scroller.scrollTop,height:scroller.scrollHeight,viewport:scroller.clientHeight};
  const bottom=position.viewport>0&&position.top+position.viewport>=position.height-8;
- if(scroll&&items.size)scroller.scrollBy({top:Math.max(180,position.viewport*.55),behavior:'instant'});
+ if(scroll&&items.size)scroller.scrollBy({top:Math.max(160,position.viewport*.50),behavior:'instant'});
  return {status:account_key?'account_visible':'unverified',account_key,account_label:label.slice(0,300),avatar_url,visible:counts,items:[...items.values()],page_url:location.href,position,bottom,total_photos:null,total_videos:null,scope:'loaded_page_only'};
 }
 async function main(){
@@ -67,6 +67,7 @@ async function main(){
    if(data.account_key!==first.account_key||data.page_url!==first.page_url)throw Error('account_or_page_changed');
    let added=0;for(const item of data.items){if(!seen.has(item.media_key)){seen.add(item.media_key);added++;}}
    empty=data.items.length?0:empty+1;
+   if(data.items.length===0&&!data.bottom){await pause(1500);continue;}
    const next=JSON.stringify(data.position);
    stable=data.bottom&&!added&&next===signature?stable+1:0;signature=next;
    const stop=empty>=20?'no_media_loaded':stable>=6?'end_observed':step===maxSteps-1?'limit_reached':null;

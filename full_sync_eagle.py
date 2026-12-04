@@ -60,31 +60,63 @@ def get_image_dimensions(img_path: Path) -> tuple[int, int]:
         return (1080, 1920)
 
 
-def ensure_tree_with_archive(eagle_lib: Path) -> None:
-    """Builds the strict 2-branch tree, including a secondary archive subfolder under Photos so nothing is ever dropped."""
+def parse_capture_dt(text: str):
+    from datetime import datetime
+    m = re.search(r'(\d{2}):?(\d{2}):?(\d{2})\s+(\d{1,2})\s+thg\s+(\d{1,2}),\s*(20\d{2})', text or '', re.I)
+    if m:
+        hh, mm, ss, dd, mo, yy = map(int, m.groups())
+        try:
+            return datetime(yy, mo, dd, hh, mm, ss)
+        except ValueError:
+            pass
+    m2 = re.search(r'(\d{1,2})\s+thg\s+(\d{1,2}),\s*(20\d{2})', text or '', re.I)
+    if m2:
+        dd, mo, yy = map(int, m2.groups())
+        try:
+            return datetime(yy, mo, dd, 12, 0, 0)
+        except ValueError:
+            pass
+    return None
+
+
+def ensure_photo_timeline_tree(eagle_lib: Path, months_seen: dict) -> None:
+    """Safely updates ONLY the PHO_ROOT (Year -> Month) tree in metadata.json, preserving all other folders."""
     master_meta_file = eagle_lib / "metadata.json"
     master_data = json.loads(master_meta_file.read_text(encoding="utf-8")) if master_meta_file.exists() else {}
-    tree = build_tree_structure()
+    now_ms = int(time.time() * 1000)
 
-    # Add '1.6 Ảnh Phụ & Lưu Trữ (Toàn Bộ Kho)' under Root 1 (Photos) so 100% of photos have a home
-    photo_root = tree[0]
-    if not any(c["id"] == F_PHOTO_ARCHIVE for c in photo_root["children"]):
-        photo_root["children"].append({
-            "id": F_PHOTO_ARCHIVE,
-            "name": "🗂️ 1.6 Ảnh Phụ & Lưu Trữ (Toàn Bộ Kho)",
-            "description": "Các góc chụp phụ trong chuỗi burst được giữ nguyên 100%, không tự ý xóa bỏ",
-            "children": [],
-            "modificationTime": int(time.time() * 1000),
-            "tags": ["Lưu_Trữ_Đầy_Đủ"],
-            "icon": "folder",
-            "iconColor": "default"
-        })
+    def node(fid, name, desc="", children=None, color="default"):
+        return {"id": fid, "name": name, "description": desc, "children": children or [], "modificationTime": now_ms, "tags": [], "icon": "folder", "iconColor": color}
 
+    # Merge with any existing PHO_YYYY_MM months already in metadata.json
+    for f in master_data.get("folders", []):
+        if f.get("id") == "PHO_ROOT":
+            for yn in f.get("children", []):
+                ym = re.search(r"PHO_(20\d{2})", yn.get("id", ""))
+                if ym:
+                    yr = int(ym.group(1))
+                    for mn in yn.get("children", []):
+                        mm = re.search(r"PHO_20\d{2}_(\d{2})", mn.get("id", ""))
+                        if mm:
+                            months_seen.setdefault(yr, set()).add(int(mm.group(1)))
+
+    year_nodes = []
+    for yr in sorted(months_seen.keys(), reverse=True):
+        mo_nodes = [
+            node(f"PHO_{yr}_{mo:02d}", f"🗓️ Tháng {mo:02d}/{yr}", f"Ảnh chụp tháng {mo:02d}/{yr}")
+            for mo in sorted(months_seen[yr], reverse=True)
+        ]
+        year_nodes.append(node(f"PHO_{yr}", f"📅 Năm {yr}", f"Toàn bộ ảnh chụp năm {yr}", mo_nodes))
+
+    photo_tree = node(
+        "PHO_ROOT", "📸 KHO HÌNH ẢNH (Theo Thời Gian)",
+        "Toàn bộ hình ảnh Google Photos đã gắn đúng ngày giờ chụp thật (btime) & xếp theo Năm ➔ Tháng",
+        year_nodes, color="green"
+    )
     existing_folders = master_data.get("folders", []) if isinstance(master_data.get("folders"), list) else []
-    new_root_ids = {f["id"] for f in tree}
-    kept_folders = [f for f in existing_folders if f.get("id") not in new_root_ids]
-    master_data["folders"] = kept_folders + tree
-    master_data["modificationTime"] = int(time.time() * 1000)
+    kept_folders = [f for f in existing_folders if f.get("id") != "PHO_ROOT"]
+    master_data["folders"] = kept_folders + [photo_tree]
+    master_data["modificationTime"] = now_ms
     master_meta_file.write_text(json.dumps(master_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -135,7 +167,13 @@ def run_full_sync(
             "duration": b.get("duration", ""),
             "thumb_path": thumb_file,
         })
-        if not thumb_file.exists() and b.get("thumbnail_url"):
+        eagle_id_chk = item_id[:13].upper()
+        info_dir_chk = images_dir / f"{eagle_id_chk}.info"
+        already_in_eagle = info_dir_chk.is_dir() and any(
+            f.suffix.lower() in (".jpg", ".jpeg", ".png", ".mp4") and f.stat().st_size > 1024
+            for f in info_dir_chk.iterdir()
+        )
+        if not already_in_eagle and not thumb_file.exists() and b.get("thumbnail_url"):
             missing_downloads.append({
                 "id": item_id,
                 "url": b.get("thumbnail_url"),
@@ -146,73 +184,80 @@ def run_full_sync(
     total_photos_db = sum(1 for x in all_items if x["kind"] != "video")
     total_videos_db = sum(1 for x in all_items if x["kind"] == "video")
 
-    # Step 2: Download ALL missing previews in parallel via open Chrome bridge
+    # Step 2: Download ALL missing previews in parallel via open Chrome bridge (with 2 auto-retry passes for 0 silent drops!)
     download_stats = {"requested": len(missing_downloads), "ok": 0, "failed": 0, "error": ""}
     if missing_downloads and not skip_download:
-        report(
-            f"Bước 2/4: Đang kéo {len(missing_downloads):,} ảnh/video còn thiếu từ Google Photos (0/{len(missing_downloads):,})...",
-            10,
-        )
-        node = shutil.which("node")
-        if not node:
+        node = shutil.which("node") or str(Path.home() / ".local" / "bin" / "node")
+        if not os.path.isfile(node):
             raise RuntimeError("Không tìm thấy Node.js để kéo ảnh từ Chrome.")
         script = str(BASE_DIR / "photos_batch_fetch.js")
-        proc = subprocess.Popen(
-            [node, script, profile_dir],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-        proc.stdin.write(json.dumps({"items": missing_downloads, "concurrency": 10}))
-        proc.stdin.close()
+        pending_batch = list(missing_downloads)
+        for attempt in range(1, 4):
+            if not pending_batch:
+                break
+            report(
+                f"Bước 2/4 (Lượt {attempt}/3): Đang kéo {len(pending_batch):,} ảnh còn thiếu từ Google Photos...",
+                10,
+            )
+            proc = subprocess.Popen(
+                [node, script, profile_dir],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+            proc.stdin.write(json.dumps({"items": pending_batch, "concurrency": 10}))
+            proc.stdin.close()
 
-        for line in proc.stdout:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-                done = ev.get("done", 0)
-                tot = max(1, ev.get("total", len(missing_downloads)))
-                download_stats["ok"] = ev.get("ok", 0)
-                download_stats["failed"] = ev.get("failed", 0)
-                pct = 10 + int((done / tot) * 55)  # 10% -> 65%
-                report(
-                    f"Bước 2/4: Đang kéo từ Google Photos ({done:,}/{tot:,} · Thành công: {download_stats['ok']:,})...",
-                    pct,
-                )
-            except Exception:
-                pass
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                    done = ev.get("done", 0)
+                    tot = max(1, ev.get("total", len(pending_batch)))
+                    download_stats["ok"] = ev.get("ok", 0)
+                    download_stats["failed"] = ev.get("failed", 0)
+                    pct = 10 + int((done / tot) * 55)
+                    report(
+                        f"Bước 2/4 (Lượt {attempt}/3): Đang kéo ({done:,}/{tot:,} · OK: {download_stats['ok']:,})...",
+                        pct,
+                    )
+                except Exception:
+                    pass
 
-        err_text = proc.stderr.read().strip()
-        ret = proc.wait()
-        if ret != 0 and err_text:
-            download_stats["error"] = err_text
-            if "chrome_not_open" in err_text or "no_photos_tab" in err_text:
-                raise RuntimeError(
-                    "Chrome Google Photos chưa mở. Hãy bấm nút '🌐 Mở Đăng Nhập' trước, đợi trang photos.google.com hiện ảnh rồi bấm kéo lại!"
-                )
+            err_text = proc.stderr.read().strip()
+            ret = proc.wait()
+            if ret != 0 and err_text:
+                download_stats["error"] = err_text
+                if "chrome_not_open" in err_text or "no_photos_tab" in err_text:
+                    raise RuntimeError(
+                        "Chrome Google Photos chưa mở. Hãy bấm '⚡ Nạp Kho Ngầm' trước rồi kéo lại!"
+                    )
+            pending_batch = [x for x in pending_batch if not (Path(x["out_path"]).exists() and Path(x["out_path"]).stat().st_size > 200)]
+            if pending_batch and attempt < 3:
+                time.sleep(2.0)
 
     # Step 3: Cluster ALL items into 35-min sessions & score sharpness
-    report(f"Bước 3/4: Đang gom cụm 35 phút & chấm điểm toàn bộ {total_db:,} tư liệu...", 68)
-    ensure_tree_with_archive(eagle_lib)
+    report(f"Bước 3/4: Đang gom cụm & chuẩn hóa mốc thời gian cho {total_db:,} tư liệu...", 68)
 
     clusterer = SessionClusterer(max_gap_seconds=2100)
     sessions = clusterer.cluster(all_items)
     enriched_sessions = clusterer.enrich_sessions_with_customers(sessions, VIP_CUSTOMERS)
 
-    # Step 4: Write 100% of available items into Eagle DAM (ZERO drops!)
-    report(f"Bước 4/4: Đang phân loại và đồng bộ 100% kho vào Eagle ({eagle_lib.name})...", 75)
+    # Step 4: Write 100% of available items into Eagle DAM (ZERO drops, real btime, PHO_YYYY_MM timeline!)
+    report(f"Bước 4/4: Đang đồng bộ vào Eagle ({eagle_lib.name})...", 75)
 
     imported_photos = 0
     imported_videos = 0
     skipped_no_thumb = 0
     processed = 0
     now_ms = int(time.time() * 1000)
+    months_seen: Dict[int, set] = {}
 
     for sess in enriched_sessions:
         sess_items = sess["items"]
@@ -240,6 +285,13 @@ def run_full_sync(
 
             eagle_id = it["id"][:13].upper()
             info_dir = images_dir / f"{eagle_id}.info"
+            # NEVER overwrite an existing real MP4 video or already-imported Eagle photo
+            if info_dir.is_dir() and any(f.suffix.lower() in (".mp4", ".jpg", ".jpeg", ".png") and f.stat().st_size > 1024 for f in info_dir.iterdir()):
+                if it["kind"] == "video":
+                    imported_videos += 1
+                else:
+                    imported_photos += 1
+                continue
             info_dir.mkdir(parents=True, exist_ok=True)
 
             is_video = it["kind"] == "video"
@@ -294,41 +346,34 @@ def run_full_sync(
                 )
             else:
                 imported_photos += 1
-                folders.append(F_ROOT_PHOTO)
                 tags.append("Ảnh_Google_Photos")
+                dt_cap = parse_capture_dt(it["label"])
+                if dt_cap:
+                    months_seen.setdefault(dt_cap.year, set()).add(dt_cap.month)
+                    folders.append(f"PHO_{dt_cap.year}_{dt_cap.month:02d}")
+                    tags.extend([f"Năm_{dt_cap.year}", f"Tháng_{dt_cap.year}-{dt_cap.month:02d}"])
+                else:
+                    folders.append("PHO_ROOT")
                 if it["id"] == best_photo_id:
-                    folders.append(F_PHOTO_HERO)
                     tags.append("Chất_Lượng_5_Sao_Hero")
                     star = 5
-                else:
-                    folders.append(F_PHOTO_ARCHIVE)
-                    tags.append("Lưu_Trữ_Đầy_Đủ")
-
-                if phase in ("before", "after"):
-                    folders.append(F_PHOTO_BEFORE_AFTER)
-                    tags.append("Giai_Đoạn_Trước_Điều_Trị" if phase == "before" else "Giai_Đoạn_Sau_Kết_Quả")
-                else:
-                    folders.append(F_PHOTO_TREATMENT)
-
-                if cid:
-                    folders.append(f"MP_{cid.upper()[:10]}")
-                    tags.append(f"Khách_{cid}")
 
                 annotation = (
                     f"📸 ẢNH TƯ LIỆU GOOGLE PHOTOS (ĐỒNG BỘ 100%)\n"
                     f"• Nhãn gốc: {it['label']}\n"
-                    f"• Khách hàng: {cname or 'Chưa gắn tên ca'}\n"
-                    f"• Giai đoạn ca 35p: {it.get('phase_label', 'Đang điều trị')}\n"
                     f"• Độ nét: {round(it.get('sharpness', 0.0), 1)}\n"
                     f"• 🔗 Link ảnh gốc trên Google Photos: {it['photo_url']}"
                 )
+
+            dt_final = parse_capture_dt(it["label"])
+            item_ts_ms = int(dt_final.timestamp() * 1000) if dt_final else now_ms
 
             meta = {
                 "id": eagle_id,
                 "name": clean_name,
                 "size": fsize,
-                "btime": now_ms,
-                "mtime": now_ms,
+                "btime": item_ts_ms,
+                "mtime": item_ts_ms,
                 "ext": "jpg",
                 "tags": list(dict.fromkeys(tags)),
                 "folders": list(dict.fromkeys(folders)),
@@ -343,6 +388,15 @@ def run_full_sync(
                 "lastModified": now_ms,
             }
             (info_dir / "metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            # Auto-cleanup temporary cache file once safely verified in Eagle
+            if dest_img.exists() and dest_img.stat().st_size == tpath.stat().st_size:
+                try:
+                    tpath.unlink()
+                except Exception:
+                    pass
+
+    if months_seen:
+        ensure_photo_timeline_tree(eagle_lib, months_seen)
 
     # Refresh Eagle cache file if on Windows
     appdata = os.environ.get("APPDATA")
