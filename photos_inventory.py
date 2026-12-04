@@ -121,7 +121,7 @@ class PhotosInventory:
             db.execute('INSERT OR REPLACE INTO photos_scans VALUES(?,?,?,?,?)',(profile_id,account,data.get('scan_status','running'),data.get('step',0),time.time()))
 
     def start(self, profile_id, profile_path, max_steps=300):
-        if type(max_steps) is not int or not 1<=max_steps<=2000:raise ValueError('max_steps must be 1..2000')
+        if type(max_steps) is not int or not 1<=max_steps<=10000:raise ValueError('max_steps must be 1..10000')
         with self.lock:
             if profile_id in self.workers:raise ValueError('Kho này đang quét')
             # Atomic DB lease prevents a second MCP process from scrolling this profile.

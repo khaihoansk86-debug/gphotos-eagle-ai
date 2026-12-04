@@ -23,7 +23,7 @@ function readPage(scroll=false){
  const scroller=candidates.sort((a,b)=>b.clientHeight-a.clientHeight)[0]||document.scrollingElement;
  const position={top:scroller.scrollTop,height:scroller.scrollHeight,viewport:scroller.clientHeight};
  const bottom=position.viewport>0&&position.top+position.viewport>=position.height-8;
- if(scroll&&items.size)scroller.scrollBy({top:Math.max(200,position.viewport*.75),behavior:'instant'});
+ if(scroll&&items.size)scroller.scrollBy({top:Math.max(180,position.viewport*.55),behavior:'instant'});
  return {status:account_key?'account_visible':'unverified',account_key,account_label:label.slice(0,300),avatar_url,visible:counts,items:[...items.values()],page_url:location.href,position,bottom,total_photos:null,total_videos:null,scope:'loaded_page_only'};
 }
 async function main(){
@@ -39,7 +39,7 @@ async function main(){
   const pages=targetInfos.filter(t=>t.type==='page'&&t.url.startsWith('https://photos.google.com/'));
   if(pages.length!==1)throw Error(pages.length?'multiple_tabs':'no_photos_tab');
   const {sessionId}=await call('Target.attachToTarget',{targetId:pages[0].targetId,flatten:true});
-  const scan=process.argv[3]==='scan',maxSteps=Math.min(2000,Math.max(1,Number(process.argv[4])||300));
+  const scan=process.argv[3]==='scan',maxSteps=Math.min(10000,Math.max(1,Number(process.argv[4])||300));
   if(scan){
    const window=await call('Browser.getWindowForTarget',{targetId:pages[0].targetId});
    if(window.bounds.windowState==='minimized')await call('Browser.setWindowBounds',{windowId:window.windowId,bounds:{windowState:'normal'}});
