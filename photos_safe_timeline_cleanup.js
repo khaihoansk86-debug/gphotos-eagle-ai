@@ -1,18 +1,17 @@
 /**
- * ULTRA-SAFE, FAST TIMELINE CLEANUP (Main Chronological Grid ONLY — ZERO /search/ OCR bugs!).
+ * ULTRA-SAFE BOTTOM-UP TIMELINE CLEANUP (Main Chronological Grid ONLY — ZERO /search/ OCR bugs!).
  *
- * SAFETY INVARIANTS (HARD-ENFORCED):
- * 1. ONLY runs on https://photos.google.com/ main chronological timeline.
- * 2. ONLY clicks day-header checkboxes whose aria-label EXPLICITLY contains a 4-digit year <= maxYear (default 2024).
- *    - Current year headers without a 4-digit year (e.g. "20 thg 11", "Hôm nay") are ALWAYS REJECTED.
- *    - Any year >= 2025 is ALWAYS REJECTED.
- * 3. PRE-TRASH DOUBLE-GUARD ASSERTION: Before clicking Move to Trash, inspects EVERY SINGLE
- *    checked checkbox (aria-checked="true") on the page. If EVEN ONE checked item lacks an explicit
- *    4-digit year <= maxYear, ABORTS IMMEDIATELY without clicking Trash!
- * 4. ONLY moves to Google Photos Trash (60-day recoverable). NEVER empties Trash.
+ * WHY BOTTOM-UP + ITEM-LEVEL CHECKBOXES:
+ * - Jumps straight to the bottom of https://photos.google.com/ (oldest items: 2015..2024) in 3 seconds!
+ * - Selects BOTH day-header checkboxes ("Chọn tất cả...") AND individual photo/video checkboxes
+ *   ("Ảnh – ... 2024", "Video – ... 2023") so sparse days with 1-2 items are NEVER missed!
+ * - STRICT DOUBLE-GUARD: Every single checked checkbox (aria-checked="true") MUST contain an
+ *   explicit 4-digit year 2010..maxYear (default 2024). Any item without a 4-digit year or >=2025
+ *   triggers an immediate SAFETY ABORT before clicking Trash.
+ * - ONLY moves to Google Photos Trash (60-day recoverable). NEVER empties Trash.
  *
  * Usage:
- *   node photos_safe_timeline_cleanup.js <profileDir> [maxYear=2024] [maxRounds=1]
+ *   node photos_safe_timeline_cleanup.js <profileDir> [maxYear=2024] [maxRounds=400]
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,10 +21,10 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
 async function main() {
   const profileDir = process.argv[2];
   const maxYear = Number(process.argv[3]) || 2024;
-  const maxRounds = Math.max(1, Number(process.argv[4]) || 1);
+  const maxRounds = Math.max(1, Number(process.argv[4]) || 400);
 
   if (!Number.isInteger(maxYear) || maxYear < 2010 || maxYear > 2024) {
-    throw new Error(`unsafe_max_year: Chi cho phep maxYear trong khoang 2010..2024 (nhan duoc: ${maxYear})`);
+    throw new Error(`unsafe_max_year: Chi cho phep maxYear 2010..2024 (nhan duoc: ${maxYear})`);
   }
 
   const portFile = path.join(profileDir, 'DevToolsActivePort');
@@ -73,125 +72,90 @@ async function main() {
     await call('Page.enable', {}, sessionId);
     await pause(4500);
 
-    // Helper: inspect visible day-header checkboxes & scroll position
-    const inspectExpr = `((maxYear) => {
-      const href = location.href;
-      const main = document.querySelector('[role="main"], main') || document.body;
-      const candidates = [main, ...main.querySelectorAll('*')].filter(
-        e => e.clientHeight > 100 && e.scrollHeight > e.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)
-      );
-      const scroller = candidates.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement;
-      const cbs = [...main.querySelectorAll('[role="checkbox"]')];
-      const dayCbs = cbs.filter(c => {
-        const lbl = (c.getAttribute('aria-label') || '').toLowerCase();
-        return lbl.includes('chọn tất cả') || lbl.includes('select all');
-      });
-      const visibleYears = [];
-      const eligibleLabels = [];
-      for (const cb of dayCbs) {
-        const lbl = cb.getAttribute('aria-label') || '';
-        const m = lbl.match(/\\b(20\\d{2})\\b/);
-        if (m) {
-          const yr = parseInt(m[1], 10);
-          visibleYears.push(yr);
-          if (yr <= maxYear && cb.getAttribute('aria-checked') === 'false') {
-            eligibleLabels.push(lbl);
-          }
-        }
-      }
-      const bottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 20;
-      return {
-        href,
-        top: Math.round(scroller.scrollTop),
-        height: Math.round(scroller.scrollHeight),
-        viewport: Math.round(scroller.clientHeight),
-        bottom,
-        visibleYears: [...new Set(visibleYears)],
-        eligibleCount: eligibleLabels.length,
-        sampleEligible: eligibleLabels.slice(0, 5)
-      };
-    })(${maxYear})`;
+    // Jump straight to the very bottom (oldest photos <= maxYear)
+    await call('Runtime.evaluate', {
+      expression: `(() => {
+        const main = document.querySelector('[role="main"], main') || document.body;
+        const candidates = [main, ...main.querySelectorAll('*')].filter(
+          e => e.clientHeight > 100 && e.scrollHeight > e.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)
+        );
+        const scroller = candidates.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement;
+        scroller.scrollTop = scroller.scrollHeight;
+      })()`
+    }, sessionId);
+    await pause(3000);
 
-    // Phase A: Fast-seek down the chronological timeline until we reach <= maxYear
-    let foundEligible = false;
-    for (let seek = 0; seek < 180; seek++) {
-      const r = await call('Runtime.evaluate', { expression: inspectExpr, returnByValue: true }, sessionId);
-      const st = r?.result?.value || {};
-      if (!/^https:\/\/photos\.google\.com\/(?:u\/\d+\/)?(?:photos\/?)?$/.test(String(st.href || ''))) {
-        throw new Error(`unexpected_url:${st.href}`);
-      }
-      if (st.eligibleCount > 0) {
-        foundEligible = true;
-        process.stdout.write(JSON.stringify({ event: 'reached_target_year', seek_step: seek, top: st.top, visible_years: st.visibleYears, sample: st.sampleEligible }) + '\n');
-        break;
-      }
-      if (st.bottom) {
-        process.stdout.write(JSON.stringify({ event: 'timeline_bottom_reached', message: `Khong con anh/video nao <= ${maxYear}` }) + '\n');
-        break;
-      }
-      // Big jump while still in 2026, fine jump in 2025 so zero late-2024 days are skipped
-      const has2025 = (st.visibleYears || []).includes(2025);
-      const jumpPx = has2025 ? 1200 : 25000;
-      await call('Runtime.evaluate', {
-        expression: `(() => {
-          const main = document.querySelector('[role="main"], main') || document.body;
-          const candidates = [main, ...main.querySelectorAll('*')].filter(
-            e => e.clientHeight > 100 && e.scrollHeight > e.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)
-          );
-          const scroller = candidates.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement;
-          scroller.scrollBy({ top: ${jumpPx}, behavior: 'instant' });
-        })()`
-      }, sessionId);
-      await pause(650);
-    }
-
-    if (!foundEligible) {
-      process.stdout.write(JSON.stringify({ event: 'complete', max_year: maxYear, total_trashed: 0, rounds: 0 }) + '\n');
-      return;
-    }
-
-    // Phase B: Safe Batch Trashing with Strict Double-Guard Verification
+    let emptyScrolls = 0;
     for (let round = 1; round <= maxRounds; round++) {
-      // Select up to 5 eligible day-headers (ONLY explicit 4-digit year <= maxYear)
+      // Select eligible checkboxes (BOTH day-headers AND individual photo/video checkboxes <= maxYear)
       const selRes = await call('Runtime.evaluate', {
         expression: `((maxYear) => {
-          const main = document.querySelector('[role="main"], main') || document.body;
-          const dayCbs = [...main.querySelectorAll('[role="checkbox"][aria-checked="false"]')].filter(c => {
-            const lbl = (c.getAttribute('aria-label') || '');
-            const lower = lbl.toLowerCase();
-            if (!(lower.includes('chọn tất cả') || lower.includes('select all'))) return false;
-            const m = lbl.match(/\\b(20\\d{2})\\b/);
-            if (!m) return false;
-            const yr = parseInt(m[1], 10);
-            return yr >= 2010 && yr <= maxYear;
-          });
-          const pickedLabels = [];
-          for (const cb of dayCbs.slice(0, 5)) {
-            cb.click();
-            pickedLabels.push(cb.getAttribute('aria-label') || '');
+          const href = location.href;
+          if (!/^https:\\/\\/photos\\.google\\.com\\/(?:u\\/\\d+\\/)?(?:photos\\/?)?$/.test(href)) {
+            return { badUrl: href };
           }
-          return { pickedCount: pickedLabels.length, pickedLabels };
+          const main = document.querySelector('[role="main"], main') || document.body;
+          const allCbs = [...main.querySelectorAll('[role="checkbox"][aria-checked="false"]')];
+          const dayEligible = [];
+          const itemEligible = [];
+          const seenYears = new Set();
+
+          for (const cb of allCbs) {
+            const lbl = cb.getAttribute('aria-label') || '';
+            const m = lbl.match(/\\b(20\\d{2})\\b/);
+            if (!m) continue;
+            const yr = parseInt(m[1], 10);
+            seenYears.add(yr);
+            if (yr < 2010 || yr > maxYear) continue;
+            const lower = lbl.toLowerCase();
+            if (lower.includes('chọn tất cả') || lower.includes('select all')) {
+              dayEligible.push({ cb, lbl });
+            } else {
+              itemEligible.push({ cb, lbl });
+            }
+          }
+
+          // Prefer day-headers first (faster), else pick up to 40 individual items <= maxYear
+          const chosen = dayEligible.length > 0 ? dayEligible.slice(0, 6) : itemEligible.slice(0, 40);
+          const pickedLabels = [];
+          for (const x of chosen) {
+            try { x.cb.click(); pickedLabels.push(x.lbl); } catch {}
+          }
+          return {
+            pickedCount: pickedLabels.length,
+            usedDayHeaders: dayEligible.length > 0,
+            pickedLabels: pickedLabels.slice(0, 6),
+            seenYears: [...seenYears].sort()
+          };
         })(${maxYear})`,
         returnByValue: true
       }, sessionId);
       const sel = selRes?.result?.value || {};
+      if (sel.badUrl) throw new Error(`unexpected_url:${sel.badUrl}`);
 
       if (!sel.pickedCount) {
-        // Scroll down a bit to load next <= maxYear days
-        const stAfter = await call('Runtime.evaluate', {
+        // Scroll UP slightly to check if more <= maxYear items exist above, or stop once we are firmly in 2025/2026!
+        const scrollRes = await call('Runtime.evaluate', {
           expression: `(() => {
             const main = document.querySelector('[role="main"], main') || document.body;
             const candidates = [main, ...main.querySelectorAll('*')].filter(
               e => e.clientHeight > 100 && e.scrollHeight > e.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)
             );
             const scroller = candidates.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement;
-            const bottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 20;
-            if (!bottom) scroller.scrollBy({ top: 1800, behavior: 'instant' });
-            return { bottom };
+            const topBefore = scroller.scrollTop;
+            scroller.scrollBy({ top: -1800, behavior: 'instant' });
+            return { topBefore, topAfter: scroller.scrollTop };
           })()`,
           returnByValue: true
         }, sessionId);
-        if (stAfter?.result?.value?.bottom) {
+        const sc = scrollRes?.result?.value || {};
+        emptyScrolls++;
+        const onlyNewYears = (sel.seenYears || []).length > 0 && (sel.seenYears || []).every(y => y > maxYear);
+        if (onlyNewYears && emptyScrolls >= 3) {
+          process.stdout.write(JSON.stringify({ event: 'timeline_clean', max_year: maxYear, total_trashed: totalTrashed, rounds: roundsDone, reached_years: sel.seenYears }) + '\n');
+          break;
+        }
+        if (sc.topAfter === 0 || emptyScrolls >= 15) {
           process.stdout.write(JSON.stringify({ event: 'timeline_clean', max_year: maxYear, total_trashed: totalTrashed, rounds: roundsDone }) + '\n');
           break;
         }
@@ -199,9 +163,10 @@ async function main() {
         continue;
       }
 
+      emptyScrolls = 0;
       await pause(800);
 
-      // DOUBLE-GUARD PRE-TRASH ASSERTION: Inspect EVERY checked checkbox on screen!
+      // DOUBLE-GUARD PRE-TRASH ASSERTION: Inspect EVERY SINGLE checked checkbox!
       const guardRes = await call('Runtime.evaluate', {
         expression: `((maxYear) => {
           const main = document.querySelector('[role="main"], main') || document.body;
@@ -210,15 +175,9 @@ async function main() {
           for (const cb of checked) {
             const lbl = cb.getAttribute('aria-label') || '';
             const m = lbl.match(/\\b(20\\d{2})\\b/);
-            if (!m) {
-              // Item or day without explicit 4-digit year -> could be current year (2026)!
-              violations.push(lbl || '(no_label)');
-              continue;
-            }
+            if (!m) { violations.push(lbl || '(no_label)'); continue; }
             const yr = parseInt(m[1], 10);
-            if (yr > maxYear) {
-              violations.push(lbl);
-            }
+            if (yr > maxYear) violations.push(lbl);
           }
           const bodyHead = (document.body.innerText || '').slice(0, 350);
           const mSel = bodyHead.match(/(?:đã chọn\\s*(\\d+)|(\\d+)\\s*selected)/i);
@@ -230,12 +189,11 @@ async function main() {
       const guard = guardRes?.result?.value || {};
 
       if ((guard.violations || []).length > 0) {
-        // ABORT SAFETY TRIGGERED! Clear selection and exit immediately!
         await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', windowsVirtualKeyCode: 27 }, sessionId).catch(() => {});
-        throw new Error(`SAFETY_ABORT_VIOLATION: Phat hien muc khong hop le (> ${maxYear} hoac thieu nam): ${JSON.stringify(guard.violations.slice(0, 3))}`);
+        throw new Error(`SAFETY_ABORT_VIOLATION: ${JSON.stringify(guard.violations.slice(0, 3))}`);
       }
 
-      // Safe to click Move to Trash!
+      // Click Move to Trash
       const trashRes = await call('Runtime.evaluate', {
         expression: `(() => {
           const btns = [...document.querySelectorAll('button, [role="button"]')];
@@ -257,7 +215,7 @@ async function main() {
 
       await pause(900);
 
-      // Confirm Move to Trash dialog
+      // Confirm Move to Trash modal
       const confRes = await call('Runtime.evaluate', {
         expression: `(() => {
           const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')];
@@ -281,9 +239,22 @@ async function main() {
         process.stdout.write(JSON.stringify({
           event: 'safe_batch_trashed', round, max_year: maxYear,
           batch_count: cnt, total_trashed: totalTrashed,
+          used_day_headers: sel.usedDayHeaders,
           verified_days: sel.pickedLabels
         }) + '\n');
-        await pause(3000);
+        await pause(2800);
+        // Re-pin to bottom so newly shifted items remain in view
+        await call('Runtime.evaluate', {
+          expression: `(() => {
+            const main = document.querySelector('[role="main"], main') || document.body;
+            const candidates = [main, ...main.querySelectorAll('*')].filter(
+              e => e.clientHeight > 100 && e.scrollHeight > e.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)
+            );
+            const scroller = candidates.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement;
+            scroller.scrollTop = scroller.scrollHeight;
+          })()`
+        }, sessionId);
+        await pause(1000);
       } else {
         await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', windowsVirtualKeyCode: 27 }, sessionId).catch(() => {});
         process.stdout.write(JSON.stringify({ event: 'confirm_missing', round }) + '\n');
