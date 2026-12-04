@@ -156,6 +156,14 @@
           </div>
         </div>
 
+        <!-- ACTIVE RUNNING TASKS PANEL (Clear status + 1-click Stop, separate from raw logs) -->
+        <div id="activeTasksBox" style="margin:10px 0 12px 0;padding:12px 14px;border-radius:14px;background:rgba(16,185,129,0.10);border:1px solid rgba(16,185,129,0.28);">
+          <div style="font-size:11px;font-weight:700;letter-spacing:.04em;color:#34d399;margin-bottom:6px;">⚡ TÁC VỤ AGENT ĐANG THỰC HIỆN NGAY LÚC NÀY</div>
+          <div id="activeTasksList" style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
+            <div style="color:var(--text-secondary);">Đang kiểm tra tác vụ đang chạy...</div>
+          </div>
+        </div>
+
         <div id="checkpointBanner" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:12px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.35);align-items:center;justify-content:space-between;gap:10px;">
           <div id="checkpointText" style="font-size:12.5px;color:#fde68a;">Đang kiểm tra checkpoint...</div>
           <button id="btnResumeCheckpoint" class="ios-btn btn-ios-primary" style="white-space:nowrap;">▶️ Chạy Tiếp Từ Điểm Dừng</button>
@@ -319,6 +327,6 @@
 
   </div>
 
-  <script src="/app.js?v=20261121-ios"></script>
+  <script src="/app.js?v=20261204-pct"></script>
 </body>
 </html>

@@ -302,6 +302,7 @@ def routes(catalog):
 
         bg_sync = _sp.run(['pgrep', '-f', 'sync_videos_to_eagle.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
         bg_ai = _sp.run(['pgrep', '-f', 'auto_analyze_eagle_videos.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
+        bg_cleanup = _sp.run(['pgrep', '-f', 'photos_safe_timeline_cleanup.js'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0
 
         logs = []
         log_file = ROOT / 'v2' / 'data' / 'activity_log.jsonl'
@@ -319,7 +320,7 @@ def routes(catalog):
                 fp = Path(p)
                 if fp.is_file():
                     lines = [x.strip() for x in fp.read_text(encoding='utf-8', errors='ignore').splitlines() if x.strip()]
-                    return lines[-1][:180] if lines else ''
+                    return lines[-1][:600] if lines else ''
             except Exception:
                 pass
             return ''
@@ -340,6 +341,66 @@ def routes(catalog):
                 except Exception:
                     pass
 
+        # Build clean, human-readable active_tasks list with REAL percentage (separate from raw logs!)
+        import re as _re
+        active_tasks = []
+        if bg_cleanup:
+            c_tail = last_line('/tmp/safe_timeline_cleanup.log')
+            c_detail = 'Đang cuộn tìm mốc năm ≤ 2024 trên dòng thời gian chính...'
+            c_pct = 5
+            try:
+                cj = json.loads(c_tail)
+                if cj.get('total_trashed'):
+                    day = ((cj.get('verified_days') or [''])[0]).replace('Chọn tất cả ảnh từ ', '')
+                    c_detail = f"Đã chuyển {cj['total_trashed']:,} mục vào Thùng rác (Lượt {cj.get('round', '?')}) · Mốc: {day}"
+                    # Compute exact chronological progress across 2024-12 down to 2022-01 (36 months)
+                    dm = _re.search(r'thg\s*(\d{1,2}),\s*(20\d{2})', day)
+                    if dm:
+                        mo, yr = int(dm.group(1)), int(dm.group(2))
+                        # Months elapsed from Dec 2024 downwards (0..36)
+                        elapsed = max(0, (2024 - yr) * 12 + (12 - mo))
+                        c_pct = min(99, max(5, int(round((elapsed / 36.0) * 100))))
+                    else:
+                        c_pct = min(98, max(8, int(round((cj['total_trashed'] / 9500.0) * 100))))
+            except Exception:
+                pass
+            active_tasks.append({
+                'id': 'cleanup',
+                'icon': '🧹',
+                'title': 'Đang dọn ảnh & video cũ (2022–2024) vào Thùng rác Photos',
+                'detail': c_detail,
+                'percent': c_pct,
+            })
+        if bg_sync:
+            s_tail = last_line('/tmp/sync_videos_720p.log')
+            s_detail = 'Đang kéo video Full HD 1080p vào Eagle...'
+            s_pct = 10
+            try:
+                sj = json.loads(s_tail)
+                if sj.get('done') is not None:
+                    tot = max(1, int(sj.get('total') or 1))
+                    s_pct = min(99, max(2, int(round((int(sj.get('done') or 0) / tot) * 100))))
+                    s_detail = f"Đợt hiện tại: {sj.get('done')}/{sj.get('total')} clip (OK: {sj.get('ok')}) · Tổng tải: {sj.get('total_mb', 0)} MB"
+            except Exception:
+                pass
+            active_tasks.append({
+                'id': 'video_sync',
+                'icon': '⚡',
+                'title': 'Đang kéo Video 1080p Full HD từ Google Photos ➔ Eagle',
+                'detail': s_detail,
+                'percent': s_pct,
+            })
+        if bg_ai:
+            a_tail = last_line('/tmp/auto_analyze_stage1.log')
+            a_pct = min(99, max(5, int(round((stage1_cnt / max(1, mp4_cnt)) * 100)))) if mp4_cnt > 0 else 15
+            active_tasks.append({
+                'id': 'stage1_ai',
+                'icon': '🤖',
+                'title': 'Đang chạy Mac AI Tầng 1 (0-Token: Whisper + ASMR + Lưới nhảy giây)',
+                'detail': a_tail or f'Đã quét {stage1_cnt}/{mp4_cnt} clip MP4...',
+                'percent': a_pct,
+            })
+
         data = {
             'mp4_in_eagle': mp4_cnt,
             'stage1_done': stage1_cnt,
@@ -347,8 +408,11 @@ def routes(catalog):
             'storyboards_count': sb_cnt,
             'bg_sync_running': bg_sync,
             'bg_analyzer_running': bg_ai,
+            'bg_cleanup_running': bg_cleanup,
+            'active_tasks': active_tasks,
             'tail_sync': last_line('/tmp/sync_videos_720p.log'),
             'tail_stage1': last_line('/tmp/auto_analyze_stage1.log'),
+            'tail_cleanup': last_line('/tmp/safe_timeline_cleanup.log'),
             'recent_logs': logs,
             'checkpoints': checkpoints,
         }
@@ -601,6 +665,22 @@ def routes(catalog):
                     bool(data.get('confirm', False))
                 )
                 _monitor_cache['time'] = 0.0
+            elif command=='stop-task':
+                import subprocess as _sp
+                target_task = (data.get('task') or 'all').strip().lower()
+                stopped = []
+                if target_task in ('cleanup', 'all'):
+                    if _sp.run(['pkill', '-f', 'photos_safe_timeline_cleanup.js'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0:
+                        stopped.append('Dọn kho ≤2024')
+                if target_task in ('video_sync', 'all'):
+                    if _sp.run(['pkill', '-f', 'sync_videos_to_eagle.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0:
+                        stopped.append('Kéo Video 1080p')
+                if target_task in ('stage1_ai', 'all'):
+                    if _sp.run(['pkill', '-f', 'auto_analyze_eagle_videos.py'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0:
+                        stopped.append('Mac AI Tầng 1')
+                append_activity_log('user_stop', f"Người dùng bấm DỪNG: {', '.join(stopped) or target_task}", 'Đã dừng tác vụ nền theo yêu cầu')
+                _monitor_cache['time'] = 0.0
+                result = {'status': 'stopped', 'stopped': stopped, 'message': f"⏹️ Đã dừng: {', '.join(stopped) or 'không có tiến trình đang chạy'}"}
             elif command=='photos-stop':
                 result=catalog.stop_photo_scan(data['profile_id'])
             elif command=='photos-refresh':

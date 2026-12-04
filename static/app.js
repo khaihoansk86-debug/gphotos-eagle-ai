@@ -344,17 +344,61 @@ function renderPhotoStatsAndProgress(state, activeId) {
   if ($('monVisionCount')) $('monVisionCount').textContent = (mon.vision_done || 0).toLocaleString('vi-VN');
   if ($('monSbCount')) $('monSbCount').textContent = (mon.storyboards_count || 0).toLocaleString('vi-VN');
   if ($('bgPipelineBadge')) {
-    const running = mon.bg_sync_running || mon.bg_analyzer_running;
+    const running = mon.bg_sync_running || mon.bg_analyzer_running || mon.bg_cleanup_running;
     $('bgPipelineBadge').className = 'ios-status-pill ' + (running ? 'online' : 'offline');
-    $('bgPipelineBadge').textContent = running
-      ? `🟢 Đang chạy nền (${mon.bg_sync_running ? 'Kéo MP4' : ''}${mon.bg_sync_running && mon.bg_analyzer_running ? ' + ' : ''}${mon.bg_analyzer_running ? 'Mac AI' : ''})`
-      : '⚪ Nền đang nghỉ';
+    const tags = [];
+    if (mon.bg_sync_running) tags.push('Kéo 1080p');
+    if (mon.bg_analyzer_running) tags.push('Mac AI');
+    if (mon.bg_cleanup_running) tags.push('Dọn Kho ≤2024');
+    $('bgPipelineBadge').textContent = running ? `🟢 Đang chạy nền (${tags.join(' + ')})` : '⚪ Nền đang nghỉ';
   }
   if ($('liveMonitorSummary')) {
     const parts = [];
+    if (mon.bg_cleanup_running) {
+      let msg = 'Đang dọn ảnh/clip ≤2024 vào Thùng rác';
+      try {
+        const j = JSON.parse(mon.tail_cleanup || '{}');
+        if (j.total_trashed) {
+          const day = (j.verified_days || [])[0] || '';
+          msg = `🧹 Đang dọn ≤2024: đã chuyển ${j.total_trashed.toLocaleString('vi-VN')} mục vào Thùng rác${day ? ` (${day.replace('Chọn tất cả ảnh từ ', '')})` : ''}`;
+        }
+      } catch {}
+      parts.push(msg);
+    }
     if (mon.bg_sync_running) parts.push('Đang kéo Video 1080p từ Google Photos');
     if (mon.bg_analyzer_running) parts.push('Đang chạy Mac AI Tầng 1 (0-token)');
     $('liveMonitorSummary').textContent = parts.length ? parts.join(' · ') : 'Tự động ghi checkpoint điểm dừng & nhật ký mọi clip/ảnh mới';
+  }
+  if ($('activeTasksList') && $('activeTasksBox')) {
+    const tasks = mon.active_tasks || [];
+    if (tasks.length > 0) {
+      $('activeTasksBox').style.background = 'rgba(16,185,129,0.12)';
+      $('activeTasksBox').style.borderColor = 'rgba(16,185,129,0.35)';
+      $('activeTasksList').innerHTML = tasks.map(t => {
+        const pct = Math.max(0, Math.min(100, Number(t.percent ?? 0)));
+        return `
+        <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,0.24);border:1px solid rgba(255,255,255,0.06);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+            <div style="min-width:0;">
+              <div style="font-weight:700;color:#f8fafc;">${escapeHtml(t.icon || '⚡')} ${escapeHtml(t.title || '')}</div>
+              <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">${escapeHtml(t.detail || '')}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+              <span style="font-size:16px;font-weight:800;color:#34d399;font-variant-numeric:tabular-nums;">${pct}%</span>
+              <button class="ios-btn btn-danger-soft" style="white-space:nowrap;" onclick="stopBgTask('${escapeJs(t.id)}')">⏹️ Dừng Ngay</button>
+            </div>
+          </div>
+          <div style="width:100%;height:8px;border-radius:999px;background:rgba(255,255,255,0.10);overflow:hidden;">
+            <div style="width:${pct}%;height:100%;border-radius:999px;background:linear-gradient(90deg,#10b981,#38bdf8);transition:width .5s ease;"></div>
+          </div>
+        </div>
+      `;
+      }).join('');
+    } else {
+      $('activeTasksBox').style.background = 'rgba(255,255,255,0.03)';
+      $('activeTasksBox').style.borderColor = 'rgba(255,255,255,0.08)';
+      $('activeTasksList').innerHTML = '<div style="color:var(--text-secondary);">⚪ Hiện không có tác vụ nền nào đang chạy — Agent đang chờ lệnh của Tây.</div>';
+    }
   }
   if ($('checkpointBanner') && $('checkpointText')) {
     const cp = mon.checkpoints?.[activeId]?.video_sync;
@@ -368,8 +412,11 @@ function renderPhotoStatsAndProgress(state, activeId) {
   if ($('liveLogFeed')) {
     const logs = mon.recent_logs || [];
     const liveLines = [];
+    if (mon.bg_cleanup_running && mon.tail_cleanup) {
+      liveLines.push(`<div style="color:#fbbf24;">🧹 [DỌN KHO ≤2024 LIVE] ${escapeHtml(mon.tail_cleanup)}</div>`);
+    }
     if (mon.bg_sync_running && mon.tail_sync) {
-      liveLines.push(`<div style="color:#38bdf8;">⚡ [KÉO MP4 LIVE] ${escapeHtml(mon.tail_sync)}</div>`);
+      liveLines.push(`<div style="color:#38bdf8;">⚡ [KÉO 1080P LIVE] ${escapeHtml(mon.tail_sync)}</div>`);
     }
     if (mon.bg_analyzer_running && mon.tail_stage1) {
       liveLines.push(`<div style="color:#a78bfa;">🤖 [MAC AI LIVE] ${escapeHtml(mon.tail_stage1)}</div>`);
@@ -391,6 +438,18 @@ function renderPhotoStatsAndProgress(state, activeId) {
       const step = invObj.step || 0;
       const pct = Math.min(98, Math.max(8, Math.round((step / 300) * 100)));
       setLiveActivity('running', `Đang quét kho Google Photos (Bước ${step}/300 · Đã thấy ${(photoCnt + videoCnt).toLocaleString('vi-VN')} mục)...`, pct);
+    } else if (mon.bg_cleanup_running) {
+      let cMsg = '🧹 Đang dọn kho Google Photos (≤2024) vào Thùng rác...';
+      let cPct = 45;
+      try {
+        const j = JSON.parse(mon.tail_cleanup || '{}');
+        if (j.total_trashed) {
+          const day = ((j.verified_days || [])[0] || '').replace('Chọn tất cả ảnh từ ', '');
+          cMsg = `🧹 Đang dọn an toàn ≤2024: đã chuyển ${j.total_trashed.toLocaleString('vi-VN')} mục vào Thùng rác${day ? ` · mốc ${day}` : ''}...`;
+          cPct = Math.min(96, Math.max(12, Math.round((j.total_trashed / 6000) * 100)));
+        }
+      } catch {}
+      setLiveActivity('running', cMsg, cPct);
     } else if (runningOps.length > 0) {
       const op = runningOps[0];
       const pct = op.progress ?? 50;
@@ -625,6 +684,20 @@ document.addEventListener('DOMContentLoaded', async () => {
       showToast(msg);
     } catch (err) {
       finishLiveTask(`Lỗi nạp kho ngầm: ${err.message}`, true);
+      showToast(err.message, true);
+    }
+  };
+
+  window.stopBgTask = async (taskId) => {
+    if (!confirm('Tây chắc chắn muốn dừng tác vụ nền này ngay bây giờ?')) return;
+    startLiveTask('Đang dừng tác vụ nền...', 40, 90);
+    try {
+      const res = await api('stop-task', { task: taskId });
+      await refresh();
+      finishLiveTask(res.message || '⏹️ Đã dừng tác vụ nền!');
+      showToast(res.message || '⏹️ Đã dừng tác vụ nền!');
+    } catch (err) {
+      finishLiveTask(`Lỗi dừng tác vụ: ${err.message}`, true);
       showToast(err.message, true);
     }
   };
