@@ -37,11 +37,12 @@ async function main(){
  try{
   const {targetInfos}=await call('Target.getTargets');
   const pages=targetInfos.filter(t=>t.type==='page'&&t.url.startsWith('https://photos.google.com/'));
-  if(pages.length!==1)throw Error(pages.length?'multiple_tabs':'no_photos_tab');
-  const {sessionId}=await call('Target.attachToTarget',{targetId:pages[0].targetId,flatten:true});
+  if(!pages.length)throw Error('no_photos_tab');
+  const mainPage=pages.find(t=>/^https:\/\/photos\.google\.com\/(?:u\/\d+\/)?(?:photos\/?)?$/.test(t.url))||pages[0];
+  const {sessionId}=await call('Target.attachToTarget',{targetId:mainPage.targetId,flatten:true});
   const scan=process.argv[3]==='scan',maxSteps=Math.min(10000,Math.max(1,Number(process.argv[4])||300));
   if(scan){
-   const window=await call('Browser.getWindowForTarget',{targetId:pages[0].targetId});
+   const window=await call('Browser.getWindowForTarget',{targetId:mainPage.targetId});
    if(window.bounds.windowState==='minimized')await call('Browser.setWindowBounds',{windowId:window.windowId,bounds:{windowState:'normal'}});
    await call('Page.bringToFront',{},sessionId);
   }
