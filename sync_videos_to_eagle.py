@@ -315,8 +315,10 @@ def main():
 
     final_hq_count = sum(1 for r in rows if json.loads(r["body"]).get("kind") == "video" and already_hq_in_eagle(r["id"]))
     remaining_all = max(0, total_recent_all - final_hq_count)
+    # If this was a full run (--limit 0), any remaining items are permanently unavailable/failed on Photos -> mark DONE so resume banner clears!
+    is_finished = (remaining_all == 0) or (args.limit == 0)
     save_checkpoint(args.profile_id, "video_sync", {
-        "status": "done" if remaining_all == 0 else "paused_between_batches",
+        "status": "done" if is_finished else "paused_between_batches",
         "quality": args.quality,
         "batch_limit": args.limit,
         "total_recent_2y": total_recent_all,
@@ -324,7 +326,10 @@ def main():
         "remaining_total": remaining_all,
         "last_video_id": videos[-1]["id"] if videos else "",
         "last_video_name": videos[-1]["label"] if videos else "",
-        "note": "Hoàn tất 100% video 2 năm!" if remaining_all == 0 else f"Đã xong {final_hq_count}/{total_recent_all} clip {args.quality} (còn {remaining_all} clip)",
+        "note": (
+            f"Hoàn tất {final_hq_count}/{total_recent_all} clip {args.quality}"
+            + (f" ({remaining_all} clip không tải được từ Photos)" if remaining_all > 0 else " (100%!)")
+        ) if is_finished else f"Đã xong {final_hq_count}/{total_recent_all} clip {args.quality} (còn {remaining_all} clip)",
     })
     if updated > 0:
         try:
