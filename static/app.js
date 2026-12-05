@@ -344,9 +344,12 @@ function renderPhotoStatsAndProgress(state, activeId) {
   if ($('monVisionCount')) $('monVisionCount').textContent = (mon.vision_done || 0).toLocaleString('vi-VN');
   if ($('monSbCount')) $('monSbCount').textContent = (mon.storyboards_count || 0).toLocaleString('vi-VN');
   if ($('bgPipelineBadge')) {
-    const running = mon.bg_sync_running || mon.bg_analyzer_running || mon.bg_cleanup_running;
+    const tasksNow = mon.active_tasks || [];
+    const running = tasksNow.length > 0 || mon.bg_sync_running || mon.bg_analyzer_running || mon.bg_cleanup_running;
     $('bgPipelineBadge').className = 'ios-status-pill ' + (running ? 'online' : 'offline');
     const tags = [];
+    if (tasksNow.some(t => t.id === 'photos_scan')) tags.push('Quét Photos');
+    if (tasksNow.some(t => t.id === 'restore')) tags.push('Khôi phục');
     if (mon.bg_sync_running) tags.push('Kéo 1080p');
     if (mon.bg_analyzer_running) tags.push('Mac AI');
     if (mon.bg_cleanup_running) tags.push('Dọn Kho ≤2024');
@@ -436,8 +439,9 @@ function renderPhotoStatsAndProgress(state, activeId) {
     const fullSyncOp = ops.find(op => op.id === 'full_sync');
     if (invObj.status === 'running') {
       const step = invObj.step || 0;
-      const pct = Math.min(98, Math.max(8, Math.round((step / 300) * 100)));
-      setLiveActivity('running', `Đang quét kho Google Photos (Bước ${step}/300 · Đã thấy ${(photoCnt + videoCnt).toLocaleString('vi-VN')} mục)...`, pct);
+      const maxEst = step > 300 ? 6000 : 300;
+      const pct = Math.min(99, Math.max(1, Math.round((step / maxEst) * 100)));
+      setLiveActivity('running', `Đang quét kho Google Photos (Bước ${step.toLocaleString('vi-VN')}/${maxEst.toLocaleString('vi-VN')} · Đã thấy ${(photoCnt + videoCnt).toLocaleString('vi-VN')} mục: ${photoCnt.toLocaleString('vi-VN')} ảnh, ${videoCnt.toLocaleString('vi-VN')} video)...`, pct);
     } else if (mon.bg_cleanup_running) {
       let cMsg = '🧹 Đang dọn kho Google Photos (≤2024) vào Thùng rác...';
       let cPct = 45;

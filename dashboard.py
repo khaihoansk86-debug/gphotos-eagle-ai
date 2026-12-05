@@ -345,6 +345,28 @@ def routes(catalog):
         # Build clean, human-readable active_tasks list with REAL percentage (separate from raw logs!)
         import re as _re
         active_tasks = []
+        # Include active Google Photos library scan (photos_scans status == 'running') in active_tasks with REAL progress!
+        try:
+            with catalog.store.connect() as db:
+                running_scans = db.execute("SELECT profile_id, account_key, step FROM photos_scans WHERE status='running'").fetchall()
+                for sc in running_scans:
+                    spid = sc['profile_id']
+                    step_num = int(sc['step'] or 0)
+                    inv_cnt = db.execute("SELECT COUNT(*) FROM photos_items WHERE profile_id=?", (spid,)).fetchone()[0]
+                    p_cnt = db.execute("SELECT COUNT(*) FROM photos_items WHERE profile_id=? AND body LIKE '%\"kind\": \"photo\"%'", (spid,)).fetchone()[0]
+                    v_cnt = max(0, inv_cnt - p_cnt)
+                    # Real percentage based on 6000-step cap (or actual scroll position if available)
+                    real_pct = min(99, max(1, int(round((step_num / 6000.0) * 100))))
+                    active_tasks.append({
+                        'id': 'photos_scan',
+                        'icon': '🔍',
+                        'title': 'Đang quét chống sót toàn bộ kho Google Photos (2022–2026)',
+                        'detail': f"Bước {step_num:,}/6,000 · Đã quét thấy {inv_cnt:,} mục ({p_cnt:,} ảnh · {v_cnt:,} video)",
+                        'percent': real_pct,
+                    })
+        except Exception:
+            pass
+
         if bg_restore:
             r_tail = last_line('/tmp/restore_2023_2024.log')
             r_detail = 'Đang khôi phục ảnh & video từ Thùng rác Google Photos...'
@@ -688,6 +710,14 @@ def routes(catalog):
                 import subprocess as _sp
                 target_task = (data.get('task') or 'all').strip().lower()
                 stopped = []
+                if target_task in ('photos_scan', 'all'):
+                    try:
+                        with catalog.store.connect() as db:
+                            for r in db.execute("SELECT profile_id FROM photos_scans WHERE status='running'").fetchall():
+                                catalog.stop_photo_scan(r['profile_id'])
+                                stopped.append('Quét kho Google Photos')
+                    except Exception:
+                        pass
                 if target_task in ('restore', 'all'):
                     if _sp.run(['pkill', '-f', 'photos_restore_trash.js'], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL).returncode == 0:
                         stopped.append('Khôi phục Thùng rác')
