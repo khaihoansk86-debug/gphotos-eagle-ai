@@ -44,9 +44,14 @@ async def app(scope,receive,send):
         await inner_app(scope,receive,send)
 
 async def run():
+    import subprocess
     first=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=8898,log_config=None,access_log=False))
     second=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=8899,lifespan='off',log_config=None,access_log=False))
-    await asyncio.gather(first.serve(),second.serve())
+    try:
+        await asyncio.gather(first.serve(),second.serve())
+    finally:
+        # Cleanly close any headless Chrome profiles on server shutdown so macOS Shut Down is never blocked
+        subprocess.run(['pkill', '-TERM', '-f', 'gphotos-eagle-ai/v2/data/profiles'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 if __name__=='__main__':
     handler=RotatingFileHandler(catalog.store.root/'service.log',maxBytes=2_000_000,backupCount=3,encoding='utf-8')

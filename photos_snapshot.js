@@ -77,5 +77,5 @@ async function main(){
   }
  }finally{ws.close();}
 }
-if(require.main===module){const deadline=setTimeout(()=>{console.log(JSON.stringify({status:'timeout'}));process.exit(0);},2100000);main().catch(e=>console.log(JSON.stringify({status:['bridge_required','multiple_tabs','no_photos_tab','open_library_grid','account_unverified','account_or_page_changed'].includes(e.message)?e.message:'unavailable',error:e.message.slice(0,200)}))).finally(()=>clearTimeout(deadline));}
+if(require.main===module){const deadline=setTimeout(()=>{console.log(JSON.stringify({status:'timeout'}));process.exit(0);},7200000);main().catch(e=>console.log(JSON.stringify({status:['bridge_required','multiple_tabs','no_photos_tab','open_library_grid','account_unverified','account_or_page_changed'].includes(e.message)?e.message:'unavailable',error:e.message.slice(0,200)}))).finally(()=>clearTimeout(deadline));}
 module.exports={readPage};
