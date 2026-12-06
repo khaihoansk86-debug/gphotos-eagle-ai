@@ -190,7 +190,10 @@ async function main() {
       process.stdout.write(JSON.stringify({
         event: 'batch_restored', round, batch_count: batchCount, total_restored: totalRestored
       }) + '\n');
-      await pause(3000);
+      // Wait for Google Photos to finish restoring and clear selection before next round (prevents stale count accumulation)
+      await pause(3200);
+      await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', windowsVirtualKeyCode: 27 }, sessionId).catch(() => {});
+      await pause(400);
     }
   } finally {
     if (targetId) {
