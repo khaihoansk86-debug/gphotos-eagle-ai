@@ -15,6 +15,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { waitForPhotosSettled, writeLiveStatus, appendActivityLog } = require('./photos_load_guard');
 
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
@@ -71,7 +72,8 @@ async function main() {
     targetId = created.targetId;
     const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
     await call('Page.enable', {}, sessionId);
-    await pause(4500);
+    await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false }, sessionId);
+    await waitForPhotosSettled(call, sessionId, { minWaitMs: 3000, maxWaitMs: 25000 });
 
     // Jump straight to the very bottom (oldest photos <= maxYear)
     await call('Runtime.evaluate', {
@@ -84,7 +86,7 @@ async function main() {
         scroller.scrollTop = scroller.scrollHeight;
       })()`
     }, sessionId);
-    await pause(3000);
+    await waitForPhotosSettled(call, sessionId, { minWaitMs: 1800, maxWaitMs: 14000 });
 
     let emptyScrolls = 0;
     for (let round = 1; round <= maxRounds; round++) {
@@ -144,7 +146,8 @@ async function main() {
             );
             const scroller = candidates.sort((a, b) => b.clientHeight - a.clientHeight)[0] || document.scrollingElement;
             const topBefore = scroller.scrollTop;
-            scroller.scrollBy({ top: -1800, behavior: 'instant' });
+            const step = Math.max(360, Math.round(scroller.clientHeight * 0.65));
+            scroller.scrollBy({ top: -step, behavior: 'instant' });
             return { topBefore, topAfter: scroller.scrollTop };
           })()`,
           returnByValue: true
@@ -160,7 +163,7 @@ async function main() {
           process.stdout.write(JSON.stringify({ event: 'timeline_clean', max_year: maxYear, total_trashed: totalTrashed, rounds: roundsDone }) + '\n');
           break;
         }
-        await pause(1200);
+        await waitForPhotosSettled(call, sessionId, { minWaitMs: 900, maxWaitMs: 12000 });
         continue;
       }
 
@@ -243,7 +246,11 @@ async function main() {
           used_day_headers: sel.usedDayHeaders,
           verified_days: sel.pickedLabels
         }) + '\n');
-        await pause(2800);
+        writeLiveStatus('live_timeline_cleanup.json', { status: 'running', round, total_trashed: totalTrashed, verified_days: sel.pickedLabels });
+        if (roundsDone === 1 || roundsDone % 5 === 0) {
+          appendActivityLog('timeline_cleanup', `Đang dọn mốc ${minYear}–${maxYear} — Vòng ${round}`, `Đã chuyển ${totalTrashed.toLocaleString('en-US')} mục vào Thùng rác`);
+        }
+        await waitForPhotosSettled(call, sessionId, { minWaitMs: 2200, maxWaitMs: 16000 });
         // Re-pin to bottom so newly shifted items remain in view
         await call('Runtime.evaluate', {
           expression: `(() => {
@@ -255,7 +262,7 @@ async function main() {
             scroller.scrollTop = scroller.scrollHeight;
           })()`
         }, sessionId);
-        await pause(1000);
+        await waitForPhotosSettled(call, sessionId, { minWaitMs: 1000, maxWaitMs: 12000 });
       } else {
         await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', windowsVirtualKeyCode: 27 }, sessionId).catch(() => {});
         process.stdout.write(JSON.stringify({ event: 'confirm_missing', round }) + '\n');

@@ -368,14 +368,16 @@ def routes(catalog):
             pass
 
         if bg_restore:
-            r_tail = last_line('/tmp/restore_2023_2024.log')
-            r_detail = 'Đang khôi phục ảnh & video từ Thùng rác Google Photos...'
-            r_pct = 35
+            live_file = ROOT / 'v2' / 'data' / 'live_restore_trash.json'
+            r_detail = 'Đang khôi phục ảnh & video từ Thùng rác Google Photos (đang chờ nhịp tiếp theo)...'
+            r_badge = 'Đang chạy'
             try:
-                rj = json.loads(r_tail)
-                if rj.get('total_restored'):
-                    r_detail = f"Đã khôi phục {rj['total_restored']:,} mục từ Thùng rác (Lượt {rj.get('round', '?')})"
-                    r_pct = min(98, max(10, int(round((rj['total_restored'] / 8500.0) * 100))))
+                if live_file.exists():
+                    rj = json.loads(live_file.read_text(encoding='utf-8'))
+                    tr = int(rj.get('total_restored') or 0)
+                    rd = rj.get('round', '?')
+                    r_detail = f"Đã khôi phục thực tế {tr:,} mục từ Thùng rác (Vòng {rd}) · Không bịa % vì Photos không báo tổng Thùng rác"
+                    r_badge = f"{tr:,} mục"
             except Exception:
                 pass
             active_tasks.append({
@@ -383,34 +385,35 @@ def routes(catalog):
                 'icon': '♻️',
                 'title': 'Đang khôi phục ảnh & video từ Thùng rác Google Photos',
                 'detail': r_detail,
-                'percent': r_pct,
+                'percent': None,
+                'badge': r_badge,
             })
         if bg_cleanup:
-            c_tail = last_line('/tmp/safe_timeline_cleanup.log')
-            c_detail = 'Đang cuộn tìm mốc năm ≤ 2024 trên dòng thời gian chính...'
-            c_pct = 5
+            live_cfile = ROOT / 'v2' / 'data' / 'live_timeline_cleanup.json'
+            c_detail = 'Đang cuộn chậm chờ Google Photos tải xong mốc năm mục tiêu...'
+            c_pct = None
+            c_badge = 'Đang chạy'
             try:
-                cj = json.loads(c_tail)
-                if cj.get('total_trashed'):
+                if live_cfile.exists():
+                    cj = json.loads(live_cfile.read_text(encoding='utf-8'))
+                    tt = int(cj.get('total_trashed') or 0)
                     day = ((cj.get('verified_days') or [''])[0]).replace('Chọn tất cả ảnh từ ', '')
-                    c_detail = f"Đã chuyển {cj['total_trashed']:,} mục vào Thùng rác (Lượt {cj.get('round', '?')}) · Mốc: {day}"
-                    # Compute exact chronological progress across 2024-12 down to 2022-01 (36 months)
+                    c_detail = f"Đã chuyển thực tế {tt:,} mục vào Thùng rác (Vòng {cj.get('round', '?')}) · Mốc: {day}"
+                    c_badge = f"{tt:,} mục"
                     dm = _re.search(r'thg\s*(\d{1,2}),\s*(20\d{2})', day)
                     if dm:
                         mo, yr = int(dm.group(1)), int(dm.group(2))
-                        # Months elapsed from Dec 2024 downwards (0..36)
                         elapsed = max(0, (2024 - yr) * 12 + (12 - mo))
-                        c_pct = min(99, max(5, int(round((elapsed / 36.0) * 100))))
-                    else:
-                        c_pct = min(98, max(8, int(round((cj['total_trashed'] / 9500.0) * 100))))
+                        c_pct = min(99, max(1, int(round((elapsed / 36.0) * 100))))
             except Exception:
                 pass
             active_tasks.append({
                 'id': 'cleanup',
                 'icon': '🧹',
-                'title': 'Đang dọn ảnh & video cũ (2022–2024) vào Thùng rác Photos',
+                'title': 'Đang dọn ảnh & video cũ vào Thùng rác Google Photos',
                 'detail': c_detail,
                 'percent': c_pct,
+                'badge': c_badge,
             })
         if bg_sync:
             s_tail = last_line('/tmp/sync_videos_720p.log')
@@ -442,6 +445,42 @@ def routes(catalog):
                 'percent': a_pct,
             })
 
+        # Merge AI-First dynamic tasks, Vision audit verdict & self-healing feed from v2/data/ai_live_state.json
+        ai_live = {'tasks': {}, 'vision_audit': None, 'heals': []}
+        ai_live_path = ROOT / 'v2' / 'data' / 'ai_live_state.json'
+        if ai_live_path.exists():
+            try:
+                loaded_ai = json.loads(ai_live_path.read_text(encoding='utf-8'))
+                if isinstance(loaded_ai, dict):
+                    ai_live.update(loaded_ai)
+            except Exception:
+                pass
+        existing_ids = {t.get('id') for t in active_tasks}
+        for tid, tinfo in (ai_live.get('tasks') or {}).items():
+            if not isinstance(tinfo, dict) or tinfo.get('status') not in ('running', 'healing'):
+                continue
+            if tid in existing_ids:
+                continue
+            active_tasks.append({
+                'id': tid,
+                'icon': tinfo.get('icon') or '🧠',
+                'title': tinfo.get('title') or tid,
+                'detail': tinfo.get('detail') or '',
+                'percent': tinfo.get('percent'),
+                'badge': tinfo.get('badge') or 'AI Live',
+            })
+        # Auto-attach live Vision screenshot URLs with mtime cache-buster
+        shot_dir = ROOT / 'v2' / 'data' / 'audit_screenshots'
+        shots_meta = {}
+        if shot_dir.exists():
+            for fname in ('trash_top.jpg', 'trash_bottom.jpg', 'library_top.jpg', 'library_bottom.jpg'):
+                fp = shot_dir / fname
+                if fp.exists():
+                    shots_meta[fname.replace('.jpg', '')] = {
+                        'url': f"/audit-screenshots/{fname}?t={int(fp.stat().st_mtime)}",
+                        'mtime': int(fp.stat().st_mtime),
+                    }
+
         data = {
             'mp4_in_eagle': mp4_cnt,
             'stage1_done': stage1_cnt,
@@ -450,7 +489,11 @@ def routes(catalog):
             'bg_sync_running': bg_sync,
             'bg_analyzer_running': bg_ai,
             'bg_cleanup_running': bg_cleanup,
+            'bg_restore_running': bg_restore,
             'active_tasks': active_tasks,
+            'ai_vision_audit': ai_live.get('vision_audit'),
+            'ai_heals': (ai_live.get('heals') or [])[:8],
+            'audit_screenshots': shots_meta,
             'tail_sync': last_line('/tmp/sync_videos_720p.log'),
             'tail_stage1': last_line('/tmp/auto_analyze_stage1.log'),
             'tail_cleanup': last_line('/tmp/safe_timeline_cleanup.log'),
@@ -1100,9 +1143,67 @@ def routes(catalog):
             )
         return Response(status_code=404)
 
+    async def ai_report(request):
+        try:
+            body = json.loads(await request.body())
+            if not isinstance(body, dict):
+                raise ValueError('JSON object required')
+            ai_live_path = ROOT / 'v2' / 'data' / 'ai_live_state.json'
+            ai_live_path.parent.mkdir(parents=True, exist_ok=True)
+            cur = {'tasks': {}, 'vision_audit': None, 'heals': []}
+            if ai_live_path.exists():
+                try:
+                    loaded = json.loads(ai_live_path.read_text(encoding='utf-8'))
+                    if isinstance(loaded, dict):
+                        cur.update(loaded)
+                except Exception:
+                    pass
+            now_iso = time.strftime('%H:%M:%S %d/%m')
+            if body.get('task_id'):
+                tid = str(body['task_id'])
+                st = str(body.get('status') or 'running')
+                if st in ('done', 'idle', 'stopped'):
+                    cur.setdefault('tasks', {}).pop(tid, None)
+                else:
+                    cur.setdefault('tasks', {})[tid] = {
+                        'icon': body.get('icon') or '🧠',
+                        'title': body.get('title') or tid,
+                        'detail': body.get('detail') or '',
+                        'status': st,
+                        'percent': body.get('percent'),
+                        'badge': body.get('badge') or 'AI Live',
+                        'updated_at': now_iso,
+                    }
+            if body.get('vision_audit'):
+                va = dict(body['vision_audit'])
+                va.setdefault('updated_at', now_iso)
+                cur['vision_audit'] = va
+            if body.get('heal'):
+                hl = dict(body['heal'])
+                hl.setdefault('ts', now_iso)
+                cur['heals'] = ([hl] + list(cur.get('heals') or []))[:20]
+            ai_live_path.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding='utf-8')
+            if body.get('log_title'):
+                append_activity_log(body.get('log_kind') or 'ai_agent', str(body['log_title']), str(body.get('log_detail') or ''))
+            _monitor_cache['time'] = 0.0
+            return JSONResponse({'status': 'ok', 'updated_at': now_iso})
+        except Exception as exc:
+            return JSONResponse({'error': str(exc)[:300]}, status_code=400)
+
+    async def audit_screenshot(request):
+        name = Path(request.path_params.get('name', '')).name
+        if name not in ('trash_top.jpg', 'trash_bottom.jpg', 'library_top.jpg', 'library_bottom.jpg'):
+            return Response(status_code=404)
+        fp = ROOT / 'v2' / 'data' / 'audit_screenshots' / name
+        if not fp.exists():
+            return Response(status_code=404)
+        return Response(fp.read_bytes(), media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+
     return [
         Route('/',page),Route('/app.js',asset, name='app'),Route('/style.css',asset,name='css'),
         Route('/download/{target}',download_connect_script),
+        Route('/audit-screenshots/{name}',audit_screenshot),
+        Route('/api/ai-report',ai_report,methods=['POST']),
         Route('/api/state',state),Route('/api/js-code',crawler),Route('/api/{command}',action,methods=['POST']),
         Route('/thumb/{id}',thumb),Route('/photos-thumb/{profile_id}/{item_id}',photo_thumb),
         Route('/eagle-thumb/{id}',eagle_thumb)]

@@ -158,10 +158,21 @@
 
         <!-- ACTIVE RUNNING TASKS PANEL (Clear status + 1-click Stop, separate from raw logs) -->
         <div id="activeTasksBox" style="margin:10px 0 12px 0;padding:12px 14px;border-radius:14px;background:rgba(16,185,129,0.10);border:1px solid rgba(16,185,129,0.28);">
-          <div style="font-size:11px;font-weight:700;letter-spacing:.04em;color:#34d399;margin-bottom:6px;">⚡ TÁC VỤ AGENT ĐANG THỰC HIỆN NGAY LÚC NÀY</div>
+          <div style="font-size:11px;font-weight:700;letter-spacing:.04em;color:#34d399;margin-bottom:6px;">⚡ TÁC VỤ AGENT ĐANG THỰC HIỆN NGAY LÚC NÀY (AI-FIRST LIVE)</div>
           <div id="activeTasksList" style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
             <div style="color:var(--text-secondary);">Đang kiểm tra tác vụ đang chạy...</div>
           </div>
+        </div>
+
+        <!-- AI-FIRST REAL-UI VISION AUDIT & SELF-HEALING PANEL -->
+        <div id="aiVisionAuditBox" style="display:none;margin:0 0 12px 0;padding:12px 14px;border-radius:14px;background:rgba(99,102,241,0.10);border:1px solid rgba(129,140,248,0.32);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <div style="font-size:11px;font-weight:700;letter-spacing:.04em;color:#a5b4fc;">👁️ HẬU KIỂM VISION GIAO DIỆN THỰC & TỰ VÁ LỖI (AI RENDER TRỰC TIẾP)</div>
+            <span id="aiVisionVerdictBadge" class="ios-status-pill" style="font-size:11px;">Đang cập nhật</span>
+          </div>
+          <div id="aiVisionSummary" style="font-size:12.5px;color:#e2e8f0;margin-bottom:8px;"></div>
+          <div id="aiVisionShots" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px;"></div>
+          <div id="aiHealsList" style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#cbd5e1;"></div>
         </div>
 
         <div id="checkpointBanner" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:12px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.35);align-items:center;justify-content:space-between;gap:10px;">
@@ -327,6 +338,6 @@
 
   </div>
 
-  <script src="/app.js?v=20261205-realpct"></script>
+  <script src="/app.js?v=20261206-aifirst"></script>
 </body>
 </html>

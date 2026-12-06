@@ -378,7 +378,12 @@ function renderPhotoStatsAndProgress(state, activeId) {
       $('activeTasksBox').style.background = 'rgba(16,185,129,0.12)';
       $('activeTasksBox').style.borderColor = 'rgba(16,185,129,0.35)';
       $('activeTasksList').innerHTML = tasks.map(t => {
-        const pct = Math.max(0, Math.min(100, Number(t.percent ?? 0)));
+        const hasPct = t.percent !== null && t.percent !== undefined && Number.isFinite(Number(t.percent));
+        const pct = hasPct ? Math.max(0, Math.min(100, Number(t.percent))) : null;
+        const badgeText = hasPct ? `${pct}%` : (t.badge || 'Đang chạy');
+        const barStyle = hasPct
+          ? `width:${pct}%;height:100%;border-radius:999px;background:linear-gradient(90deg,#10b981,#38bdf8);transition:width .5s ease;`
+          : `width:100%;height:100%;border-radius:999px;background:repeating-linear-gradient(90deg,#10b981 0%,#38bdf8 50%,#10b981 100%);opacity:0.75;`;
         return `
         <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,0.24);border:1px solid rgba(255,255,255,0.06);">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
@@ -387,12 +392,12 @@ function renderPhotoStatsAndProgress(state, activeId) {
               <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">${escapeHtml(t.detail || '')}</div>
             </div>
             <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
-              <span style="font-size:16px;font-weight:800;color:#34d399;font-variant-numeric:tabular-nums;">${pct}%</span>
+              <span style="font-size:15px;font-weight:800;color:#34d399;font-variant-numeric:tabular-nums;white-space:nowrap;">${escapeHtml(badgeText)}</span>
               <button class="ios-btn btn-danger-soft" style="white-space:nowrap;" onclick="stopBgTask('${escapeJs(t.id)}')">⏹️ Dừng Ngay</button>
             </div>
           </div>
           <div style="width:100%;height:8px;border-radius:999px;background:rgba(255,255,255,0.10);overflow:hidden;">
-            <div style="width:${pct}%;height:100%;border-radius:999px;background:linear-gradient(90deg,#10b981,#38bdf8);transition:width .5s ease;"></div>
+            <div style="${barStyle}"></div>
           </div>
         </div>
       `;
@@ -403,7 +408,42 @@ function renderPhotoStatsAndProgress(state, activeId) {
       $('activeTasksList').innerHTML = '<div style="color:var(--text-secondary);">⚪ Hiện không có tác vụ nền nào đang chạy — Agent đang chờ lệnh của Tây.</div>';
     }
   }
-  if ($('checkpointBanner') && $('checkpointText')) {
+    if ($('aiVisionAuditBox')) {
+      const va = mon.ai_vision_audit;
+      const shots = mon.audit_screenshots || {};
+      const heals = mon.ai_heals || [];
+      if (va || shots.trash_top || heals.length > 0) {
+        $('aiVisionAuditBox').style.display = 'block';
+        if ($('aiVisionVerdictBadge')) {
+          $('aiVisionVerdictBadge').textContent = (va && va.badge) ? va.badge : '👁️ Đã chụp ảnh thật';
+        }
+        if ($('aiVisionSummary')) {
+          $('aiVisionSummary').textContent = (va && va.summary)
+            ? `[${va.updated_at || ''}] ${va.summary}`
+            : 'Ảnh chụp trực tiếp giao diện Google Photos từ Chrome headless.';
+        }
+        if ($('aiVisionShots')) {
+          const cards = [
+            { key: 'trash_top', label: '🗑️ Thùng rác (Đầu trang)' },
+            { key: 'library_top', label: '📸 Thư viện chính (Mới nhất)' },
+          ].filter(c => shots[c.key]);
+          $('aiVisionShots').innerHTML = cards.map(c => `
+            <a href="${escapeHtml(shots[c.key].url)}" target="_blank" style="display:block;text-decoration:none;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:10px;overflow:hidden;">
+              <div style="padding:4px 8px;font-size:11px;color:#cbd5e1;font-weight:600;">${escapeHtml(c.label)}</div>
+              <img src="${escapeHtml(shots[c.key].url)}" style="width:100%;height:130px;object-fit:cover;display:block;" loading="lazy" />
+            </a>
+          `).join('');
+        }
+        if ($('aiHealsList')) {
+          $('aiHealsList').innerHTML = heals.slice(0, 4).map(h =>
+            `<div>🛠️ <span style="color:#94a3b8;">[${escapeHtml(h.ts || '')}]</span> <b>${escapeHtml(h.issue || '')}</b> → ${escapeHtml(h.fix || '')}</div>`
+          ).join('');
+        }
+      } else {
+        $('aiVisionAuditBox').style.display = 'none';
+      }
+    }
+    if ($('checkpointBanner') && $('checkpointText')) {
     const cp = mon.checkpoints?.[activeId]?.video_sync;
     if (cp && cp.status === 'interrupted') {
       $('checkpointBanner').style.display = 'flex';
