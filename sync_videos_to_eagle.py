@@ -305,8 +305,11 @@ def main():
             "modificationTime": now_ms,
             "noThumbnail": False,
         })
-        meta.setdefault("btime", now_ms)
-        meta.setdefault("mtime", now_ms)
+        from eagle_integrity_fix import parse_capture_datetime as _parse_cap_dt
+        _cap_dt = _parse_cap_dt(clean_name, new_folders)
+        _cap_ms = int(_cap_dt.timestamp() * 1000) if _cap_dt else now_ms
+        meta["btime"] = _cap_ms
+        meta["mtime"] = _cap_ms
         meta.setdefault("star", 4)
         meta.setdefault("annotation", f"🎬 VIDEO CHẤT LƯỢNG CAO ({w}x{h} · {res_tag} · {dur}s)\n• Kéo thẳng vào CapCut/Premiere dựng ngay\n• 🔗 Link gốc Google Photos: {v['photo_url']}")
 

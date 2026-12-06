@@ -843,6 +843,74 @@ class Catalog:
             'safety_note': 'DRY-RUN ONLY (0 items deleted). Execute with confirm=True to move items to Google Photos Trash (60-day recoverable).'
         }
 
+    def verify_eagle_pre_cleanup_gate(self, profile_id: str, candidate_items: list[dict], eagle_lib_path: str = '') -> dict:
+        """STRICT PRE-CLEANUP GATE: Refuses to trash ANY Google Photos item unless:
+        1. Every candidate media_key exists in Eagle DAM,
+        2. Zero mismatched PHO_YYYY_MM vs btime items remain,
+        3. Customer Albums (`ALBUM_ROOT`) are synced into Eagle when Google Photos has albums."""
+        import os as _os, re as _re, datetime as _dt
+        from eagle_integrity_fix import find_eagle_library
+        try:
+            eagle_root = find_eagle_library(eagle_lib_path or self._resolve_eagle_lib(''))
+        except Exception as exc:
+            return {'passed': False, 'reasons': [f'Không mở được thư viện Eagle: {exc}']}
+
+        master_meta = json.loads((eagle_root / 'metadata.json').read_text(encoding='utf-8'))
+        has_album_root = any(f.get('id') == 'ALBUM_ROOT' for f in (master_meta.get('folders') or []))
+        with self.store.connect() as db:
+            gp_album_cnt = db.execute('SELECT COUNT(*) FROM photos_albums WHERE profile_id=?', (profile_id,)).fetchone()[0]
+
+        eagle_keys = set()
+        mismatched_btime = 0
+        for entry in _os.scandir(eagle_root / 'images'):
+            if not entry.is_dir() or not entry.name.endswith('.info'):
+                continue
+            mf = Path(entry.path) / 'metadata.json'
+            if not mf.exists():
+                continue
+            try:
+                it = json.loads(mf.read_text(encoding='utf-8'))
+            except Exception:
+                continue
+            if it.get('isDeleted'):
+                continue
+            m_mk = _re.search(r'(AF1Qip[A-Za-z0-9_-]{20,})', str(it.get('url') or ''))
+            if m_mk:
+                eagle_keys.add(m_mk.group(1))
+            bt = int(it.get('btime') or 0)
+            if bt > 1e12:
+                dt = _dt.datetime.fromtimestamp(bt / 1000.0)
+                for fid in (it.get('folders') or []):
+                    m_fid = _re.match(r'^PHO_(20\d{2})_(\d{2})$', str(fid))
+                    if m_fid and (m_fid.group(1) != str(dt.year) or m_fid.group(2) != f'{dt.month:02d}'):
+                        mismatched_btime += 1
+                        break
+
+        missing_keys = []
+        for c in candidate_items:
+            m_mk = _re.search(r'(AF1Qip[A-Za-z0-9_-]{20,})', str(c.get('photo_url') or c.get('media_key') or ''))
+            if m_mk and m_mk.group(1) not in eagle_keys:
+                missing_keys.append(m_mk.group(1))
+
+        reasons = []
+        if mismatched_btime > 0:
+            reasons.append(f'Còn {mismatched_btime} mục lệch ngày btime vs PHO_YYYY_MM trên Eagle (chạy eagle_integrity_fix.py trước).')
+        if gp_album_cnt > 0 and not has_album_root:
+            reasons.append(f'Google Photos có {gp_album_cnt} Album Khách Hàng nhưng Eagle chưa có ALBUM_ROOT (chạy sync_albums_to_eagle.py trước).')
+        if missing_keys:
+            reasons.append(f'Có {len(missing_keys)}/{len(candidate_items)} mục dự định xóa CHƯA CÓ TRONG EAGLE.')
+
+        return {
+            'passed': len(reasons) == 0,
+            'reasons': reasons,
+            'eagle_total_keys': len(eagle_keys),
+            'mismatched_btime': mismatched_btime,
+            'gp_albums': gp_album_cnt,
+            'has_album_root': has_album_root,
+            'missing_in_eagle_count': len(missing_keys),
+            'missing_samples': missing_keys[:5],
+        }
+
     def execute_photos_cleanup(self, profile_id: str = '', older_than_days: int = 730, media_kind: str = 'all', max_delete: int = 50, confirm: bool = False) -> dict:
         """AI-FIRST CLEANUP: Safely move old Google Photos media to Trash (60-day recoverable) in bounded, checkpointed batches."""
         import shutil as _shutil, subprocess as _sp
@@ -859,6 +927,16 @@ class Catalog:
         batch = (full_plan.get('items') or [])[:max(1, min(500, int(max_delete)))]
         if not batch:
             return {'status': 'nothing_to_clean', 'profile_id': pid, 'trashed': 0, 'remaining': 0}
+
+        gate = self.verify_eagle_pre_cleanup_gate(pid, batch)
+        if not gate.get('passed'):
+            return {
+                'status': 'blocked_by_pre_cleanup_gate',
+                'profile_id': pid,
+                'trashed': 0,
+                'gate': gate,
+                'message': 'CỔNG KHÓA AN TOÀN ĐÃ CHẶN XÓA: ' + ' | '.join(gate.get('reasons') or []),
+            }
 
         with self.store.connect() as db:
             prof = db.execute('SELECT path FROM profiles WHERE id=?', (pid,)).fetchone()

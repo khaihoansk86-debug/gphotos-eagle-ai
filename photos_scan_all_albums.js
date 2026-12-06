@@ -6,6 +6,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { waitForPhotosSettled } = require('./photos_load_guard');
 
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
@@ -54,11 +55,13 @@ async function main() {
     targetId = target.targetId;
     const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
     await call('Page.enable', {}, sessionId);
+    await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false }, sessionId);
 
     const extractAndScrollExpr = `(function() {
       const seen = new Map();
-      // 1. Collect all visible /photo/ links in DOM
-      document.querySelectorAll('a[href*="/photo/"]').forEach(a => {
+      const main = document.querySelector('[role="main"], main') || document.body;
+      // ONLY read real photo/video links rendered inside [role="main"] of this album (NEVER global AF_initDataCallback sidebar IDs!)
+      main.querySelectorAll('a[href*="/photo/"]').forEach(a => {
         try {
           const u = new URL(a.href, location.href);
           const m = u.pathname.match(/(\\/photo\\/[^/?#]+)/);
@@ -68,20 +71,7 @@ async function main() {
           }
         } catch {}
       });
-      // 2. Collect embedded AF1Qip photo IDs from Google Photos AF_initDataCallback scripts
-      for (const sc of document.scripts) {
-        const txt = sc.textContent || '';
-        if (txt.includes('AF_initDataCallback') && txt.includes('AF1Qip')) {
-          const matches = txt.match(/AF1Qip[A-Za-z0-9_-]{30,}/g) || [];
-          for (const id of matches) {
-            const mk = '/photo/' + id;
-            if (!seen.has(mk)) {
-              seen.set(mk, { media_key: mk, photo_url: 'https://photos.google.com' + mk, label: '' });
-            }
-          }
-        }
-      }
-      // 3. Scroll C-WIZ scroller
+      // Scroll C-WIZ scroller smoothly (0.75x viewport so lazy grid never skips rows)
       let atBottom = true;
       const scrollers = [...document.querySelectorAll('c-wiz, main, [role="main"], div')].filter(
         e => e.clientHeight > 200 && e.scrollHeight > e.clientHeight + 40 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)
@@ -89,7 +79,7 @@ async function main() {
       if (scrollers.length) {
         const sc = scrollers.sort((a, b) => b.scrollHeight - a.scrollHeight)[0];
         atBottom = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 30;
-        sc.scrollTop += Math.max(900, Math.floor(sc.clientHeight * 0.95));
+        sc.scrollTop += Math.max(450, Math.floor(sc.clientHeight * 0.75));
       }
       return { items: [...seen.values()], atBottom };
     })()`;
@@ -103,9 +93,9 @@ async function main() {
 
       try {
         await call('Page.navigate', { url: al.album_url }, sessionId);
-        await pause(1800);
+        await waitForPhotosSettled(call, sessionId, { minWaitMs: 1400, maxWaitMs: 10000, pollMs: 450, stableChecksNeeded: 1 });
 
-        const maxScrolls = expected > 80 ? 20 : 4;
+        const maxScrolls = expected > 60 ? 25 : 8;
         let stableCount = 0;
         let lastSize = 0;
 
