@@ -176,6 +176,18 @@ def run_fix(eagle_lib_path: str = '') -> dict:
             orphan_pruned += len(orig_folders) - len(pruned_folders)
             changed = True
 
+        # 4. If item became uncategorized (no folders) and has a valid capture date, place in PHO_YYYY_MM
+        if not pruned_folders and dt_cap:
+            expected_pho = f'PHO_{dt_cap.year}_{dt_cap.month:02d}'
+            if expected_pho in valid_folder_ids:
+                pruned_folders = [expected_pho]
+                folder_aligned += 1
+                changed = True
+            elif 'PHO_ROOT' in valid_folder_ids:
+                pruned_folders = ['PHO_ROOT']
+                folder_aligned += 1
+                changed = True
+
         if changed:
             it['folders'] = pruned_folders
             mf.write_text(json.dumps(it, ensure_ascii=False), encoding='utf-8')

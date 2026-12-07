@@ -125,13 +125,29 @@ def run_full_sync(
     eagle_lib_path: str = r"D:\test.library",
     progress_cb: Optional[Callable[[str, int], None]] = None,
     skip_download: bool = False,
+    min_year: int = 2022,
 ) -> Dict[str, Any]:
+    from eagle_integrity_fix import post_ai_report
+    _last_ai_push = [0.0]
+
     def report(msg: str, pct: int):
         if progress_cb:
             try:
                 progress_cb(msg, pct)
             except Exception:
                 pass
+        now_t = time.time()
+        if pct >= 100 or pct <= 5 or (now_t - _last_ai_push[0]) >= 2.0:
+            _last_ai_push[0] = now_t
+            post_ai_report({
+                "task_id": "full_sync_eagle",
+                "icon": "📸",
+                "title": f"Đang kéo bù ảnh & tư liệu {min_year}–2026 về Eagle",
+                "detail": msg,
+                "status": "done" if pct >= 100 else "running",
+                "percent": min(100, max(0, int(pct))),
+                "badge": f"{int(pct)}%",
+            })
 
     THUMBS_DIR.mkdir(parents=True, exist_ok=True)
     eagle_lib = Path(eagle_lib_path)
@@ -154,9 +170,16 @@ def run_full_sync(
 
     all_items = []
     missing_downloads = []
+    skipped_older_than_min_year = 0
     for r in rows:
         item_id = r["id"]
         b = json.loads(r["body"])
+        if min_year and min_year > 0:
+            lbl_s = str(b.get("date") or b.get("taken_at") or b.get("label") or b.get("title") or "")
+            m_yr = re.search(r"\b(20\d{2})\b", lbl_s)
+            if m_yr and int(m_yr.group(1)) < min_year:
+                skipped_older_than_min_year += 1
+                continue
         thumb_file = THUMBS_DIR / f"{item_id}.jpg"
         all_items.append({
             "id": item_id,
